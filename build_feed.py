@@ -30,6 +30,12 @@ YML (а не YRL) — потому что только в нём есть <oldpr
   FEED_ADDRESS       адрес ЖК                          (для csv/yrl, опционально)
   FEED_NAME          название ЖК              (для yrl/csv; api берёт из API)
   FEED_COMPANY       компания в шапке фида; пусто — имя проекта
+  FEED_REALTY        1/yes — собирать ещё и YRL-фид Яндекс.Недвижимости рядом
+  FEED_REGION        регион для YRL (обязателен), напр. Москва
+  FEED_LOCALITY      населённый пункт (по умолчанию = регион)
+  FEED_COORDS        'широта,долгота' для YRL (опционально)
+  FEED_DEVELOPER     застройщик в <sales-agent> (по умолчанию = компания)
+  FEED_REALTY_FILE   имя файла YRL-фида (по умолчанию realty.xml)
   FEED_CATALOG_URL   страница каталога                (для yrl; api строит сам)
   FEED_CATALOG_ROOMS_URL  шаблон страницы группы, {rooms} подставится
   FEED_PLAN_RECIPE   шаблон обработки планировки, {url} подставится;
@@ -78,6 +84,15 @@ PROJECT = _C.get('FEED_PROJECT', '')
 YRL_URL = _C.get('FEED_YRL_URL', '')
 COMPANY = _C.get('FEED_COMPANY', '')   # имя компании в шапке фида; пусто — имя проекта
 
+# Второй фид — в формате Яндекс.Недвижимости (YRL), рядом с YML по своей ссылке.
+# Включается FEED_REALTY. Регион обязателен для YRL — без него realty не собираем,
+# а YML работает как обычно.
+REALTY = _C.get('FEED_REALTY', '').strip().lower() in ('1', 'yes', 'true', 'да', 'on')
+REGION = _C.get('FEED_REGION', '').strip()
+LOCALITY = _C.get('FEED_LOCALITY', '').strip() or REGION
+COORDS = _C.get('FEED_COORDS', '').strip()
+DEVELOPER = _C.get('FEED_DEVELOPER', '').strip() or COMPANY
+
 if SOURCE == 'api' and not (API and SITE and PROJECT):
     raise SystemExit('Источник api: нужны FEED_API, FEED_SITE, FEED_PROJECT.\n'
                      'Запустите setup.sh — он спросит значения и сохранит feed.conf.')
@@ -96,6 +111,10 @@ REQUEST_PAUSE = 0.5  # секунд между запросами к источ�
 
 BASE_URL = _C.get('FEED_BASE_URL', '').strip().rstrip('/')
 IMG_DIR = os.path.join(os.path.dirname(os.path.abspath(OUT)), 'img')
+# YRL-фид кладём рядом с YML: тот же каталог, имя из FEED_REALTY_FILE (по умолчанию
+# realty.xml). Отдаётся по своей ссылке — .../feeds/realty.xml.
+REALTY_OUT = os.path.join(os.path.dirname(os.path.abspath(OUT)),
+                          _C.get('FEED_REALTY_FILE', 'realty.xml'))
 
 USED = set()      # имена файлов, задействованные в этом прогоне
 SKIPPED = []      # картинки, которые не удалось ни скачать, ни найти локально
@@ -226,10 +245,14 @@ def source_api():
     raw.sort(key=lambda f: f['id'])
 
     due = f'{p["completion_quarter"]} кв. {p["completion_year"]}'
+    coords = None
+    if listing['results']:
+        coords = (listing['results'][0].get('project') or {}).get('coords')
     project = {
         'name': p['name'],
         'address': p.get('address'),
         'image': p.get('image'),
+        'coords': coords,
         'due': due,
         'page': f'{SITE}/projects/{PROJECT}',
         'catalog': f'{SITE}/flats?project={PROJECT}',
@@ -566,12 +589,17 @@ def description(lot, project):
     return '. '.join(parts) + '.'
 
 
-def pictures(lot, project):
+def image_urls(lot, project):
+    """Готовые ссылки на картинки лота, в порядке приоритета, без дублей."""
     urls = [image(lot['plan'], plan_recipe),
             image(lot['plan2'], plan_recipe),
             image(project.get('image'), photo_recipe)]
-    urls = [u for u in dict.fromkeys(urls) if u]
-    return '\n        '.join(f'<picture>{escape(u)}</picture>' for u in urls)
+    return [u for u in dict.fromkeys(urls) if u]
+
+
+def pictures(lot, project):
+    return '\n        '.join(
+        f'<picture>{escape(u)}</picture>' for u in image_urls(lot, project))
 
 
 def params(lot, project):
@@ -674,6 +702,110 @@ def sweep():
     return gone
 
 
+def _due_parts(due):
+    """'4 кв. 2029' -> ('4', '2029'). Нужны built-year / ready-quarter в YRL."""
+    if not due:
+        return None, None
+    q = re.search(r'([1-4])\s*кв', due)
+    y = re.search(r'(20\d\d)', due)
+    return (q.group(1) if q else None), (y.group(1) if y else None)
+
+
+def _region_locality(project):
+    """Регион и населённый пункт для обязательного <location>. Берём из конфига,
+    иначе пробуем вытащить из адреса ('г. Москва, ...' -> Москва)."""
+    region, locality = REGION, LOCALITY
+    if not region and project.get('address'):
+        m = re.search(r'г\.?\s*([А-ЯЁ][а-яё\-]+)', project['address'])
+        if m:
+            region = locality = m.group(1)
+    return region, (locality or region)
+
+
+def build_yrl(project, lots, now):
+    """Фид Яндекс.Недвижимости (YRL) — тот же набор лотов, что и YML, но в
+    родном формате недвижимости: явное местоположение (лечит подстановку
+    чужого города Директом) и скидка через <discount><final-price>."""
+    region, locality = _region_locality(project)
+    if not region:
+        return None, 0   # без региона YRL невалиден — молча пропускаем
+
+    lat = lon = None
+    if COORDS or project.get('coords'):
+        parts = (COORDS or project['coords']).split(',')
+        if len(parts) == 2:
+            lat, lon = parts[0].strip(), parts[1].strip()
+
+    stamp = now.isoformat()
+    offers = []
+    for lot in lots:
+        base = lot['oldprice'] if (lot['oldprice'] and lot['oldprice'] > lot['price']) \
+            else lot['price']
+        disc = ''
+        if lot['oldprice'] and lot['oldprice'] > lot['price']:
+            disc = (f'\n    <discount><final-price>{int(lot["price"])}'
+                    f'</final-price></discount>')
+
+        if lot['rooms'] == 0:
+            rooms = '\n    <rooms>1</rooms>\n    <studio>да</studio>'
+        else:
+            rooms = f'\n    <rooms>{lot["rooms"]}</rooms>'
+
+        geo = ''
+        if lat and lon:
+            geo = f'\n      <latitude>{lat}</latitude>\n      <longitude>{lon}</longitude>'
+        addr = escape(project.get('address') or locality)
+
+        q, y = _due_parts(lot['due'])
+        ready = ''
+        if y:
+            ready = f'\n    <built-year>{y}</built-year>'
+            if q:
+                ready += f'\n    <ready-quarter>{q}</ready-quarter>'
+
+        opt = ''
+        if lot['floor'] is not None:
+            opt += f'\n    <floor>{lot["floor"]}</floor>'
+        if lot['floors_total'] is not None:
+            opt += f'\n    <floors-total>{lot["floors_total"]}</floors-total>'
+        if lot['finishing']:
+            opt += f'\n    <renovation>{escape(lot["finishing"])}</renovation>'
+
+        imgs = ''.join(f'\n    <image>{escape(u)}</image>'
+                       for u in image_urls(lot, project))
+
+        offers.append(f'''  <offer internal-id="{lot['id']}">
+    <type>продажа</type>
+    <property-type>жилая</property-type>
+    <category>квартира</category>
+    <url>{escape(lot['url'])}</url>
+    <creation-date>{stamp}</creation-date>
+    <location>
+      <country>Россия</country>
+      <region>{escape(region)}</region>
+      <locality-name>{escape(locality)}</locality-name>
+      <address>{addr}</address>{geo}
+    </location>
+    <price>
+      <value>{int(base)}</value>
+      <currency>RUR</currency>
+    </price>{disc}
+    <area><value>{lot['area']}</value><unit>кв.м</unit></area>{rooms}{opt}
+    <building-name>{escape(project['name'])}</building-name>
+    <new-flat>да</new-flat>
+    <deal-status>первичная продажа</deal-status>{ready}
+    <sales-agent><organization>{escape(DEVELOPER or project['name'])}</organization>
+      <category>developer</category></sales-agent>
+    <description>{escape(description(lot, project))}</description>{imgs}
+  </offer>''')
+
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+           '<realty-feed xmlns="http://webmaster.yandex.ru/schemas/feed/realty/2010-06">\n'
+           f'  <generation-date>{stamp}</generation-date>\n'
+           + '\n'.join(offers) + '\n</realty-feed>\n')
+    return xml, len(offers)
+
+
 def build():
     project, lots = SOURCES[SOURCE]()
 
@@ -730,21 +862,36 @@ def build():
 </yml_catalog>
 '''
     n_old = sum(1 for l in lots if oldprice(l))
-    return xml, len(lots), n_old
+    return xml, len(lots), n_old, project, lots, now
+
+
+def _write(path, text):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    os.replace(tmp, path)
 
 
 if __name__ == '__main__':
-    xml, n, n_old = build()
+    xml, n, n_old, project, lots, now = build()
     os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
-    tmp = OUT + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        fh.write(xml)
-    os.replace(tmp, OUT)
+    _write(OUT, xml)
 
     stamp = f'{datetime.now(MSK):%Y-%m-%d %H:%M:%S}'
     mode = f'зеркало ({len(USED)} картинок)' if BASE_URL else 'ссылки на обработчик источника'
     print(f'{stamp} — источник: {SOURCE}, офферов: {n}, со старой ценой: {n_old}, '
           f'картинки: {mode}, файл: {OUT}')
+
+    # Второй фид в формате Яндекс.Недвижимости — из тех же лотов, по своей ссылке.
+    if REALTY:
+        ryml, rn = build_yrl(project, lots, now)
+        if ryml:
+            _write(REALTY_OUT, ryml)
+            print(f'{stamp} — realty (YRL): офферов: {rn}, файл: {REALTY_OUT}')
+        else:
+            print(f'{stamp} — realty пропущен: не задан FEED_REGION '
+                  f'и город не извлёкся из адреса')
+
     if BASE_URL:
         gone = sweep()
         if gone:

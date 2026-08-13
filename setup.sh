@@ -101,6 +101,13 @@ if [ -z "${FEED_API:-}${FEED_YRL_URL:-}" ]; then
             read -rp "  Слаг проекта в API:                " FEED_PROJECT
         fi
         read -rp "  Компания в шапке фида (Enter — имя ЖК): " FEED_COMPANY
+        read -rp "  Собрать ещё и фид Яндекс.Недвижимости (YRL)? [y/N]: " rl
+        if [ "$rl" = "y" ] || [ "$rl" = "Y" ]; then
+            FEED_REALTY=1
+            read -rp "    Регион (напр. Москва): " FEED_REGION
+            read -rp "    Координаты 'широта,долгота' (Enter — пропустить): " FEED_COORDS
+            read -rp "    Застройщик (Enter — компания): " FEED_DEVELOPER
+        fi
     else
         die "источник не задан. Запустите интерактивно, либо так:
      FEED_API=... FEED_SITE=... FEED_PROJECT=... sudo -E bash setup.sh
@@ -170,6 +177,10 @@ FEED_URL_TEMPLATE=${FEED_URL_TEMPLATE:-}
 FEED_ADDRESS=${FEED_ADDRESS:-}
 FEED_NAME=${FEED_NAME:-}
 FEED_COMPANY=${FEED_COMPANY:-}
+FEED_REALTY=${FEED_REALTY:-}
+FEED_REGION=${FEED_REGION:-}
+FEED_COORDS=${FEED_COORDS:-}
+FEED_DEVELOPER=${FEED_DEVELOPER:-}
 FEED_BASE_URL=$BASE/feeds
 EOF
 chmod 640 "$CONF"
@@ -252,6 +263,15 @@ fi
 IMGS=$(find "$FEED_DIR/img" -name '*.jpg' | wc -l)
 echo "  зеркало картинок: $IMGS файлов в $FEED_DIR/img"
 
+REALTY_LINE=""
+if [ -n "${FEED_REALTY:-}" ] && [ -s "$FEED_DIR/realty.xml" ]; then
+    REALTY_LINE="
+ Второй фид — Яндекс.Недвижимость (тип «Недвижимость», формат YRL):
+
+   $BASE/feeds/realty.xml
+"
+fi
+
 cat <<EOF
 
 ────────────────────────────────────────────────────────────
@@ -263,6 +283,7 @@ cat <<EOF
 
  В кабинете: Библиотека → Фиды → Добавить фид.
  Тип бизнеса — «Другой бизнес», формат YML (НЕ «Недвижимость»).
+$REALTY_LINE
 
  Дальше фид обновляется сам каждое утро в 05:20 МСК.
  Картинки в превью появятся через несколько часов — Директ
