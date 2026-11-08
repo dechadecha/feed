@@ -67,8 +67,12 @@ cloud(small?5000:9000,(i,p,c)=>{const k=i%10;
  if(k<7){const ring=1+i%4,a=R()*TAU,rr=ring*.25+(R()-.5)*.006;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,cold,ring==4?.7:.4)}
  else if(k<9){const t=(R()*2-1),v=i%2;put(p,c,i,v?t:0,v?0:t,cold,.22)}
  else{const tick=Math.floor(R()*72),a=tick/72*TAU,rr=1+R()*(tick%6?.025:.06);put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,cold,.5)}});
-// луч: ведущая кромка яркая, хвост гаснет
-const SW=1.1,sweep=cloud(small?4000:7000,(i,p,c)=>{const off=R()**2*SW,rr=Math.sqrt(R()),a=off;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,hot,Math.pow(1-off/SW,1.6)*.9)});
+// луч как на ЭЛТ: не картинка, а люминофор. Луч поджигает зёрна, каждое гаснет со своей скоростью
+const FN=small?14000:30000,fang=new Float32Array(FN),fI=new Float32Array(FN),fk=new Float32Array(FN);
+const field=cloud(FN,(i,p,c)=>{const a=R()*TAU,rr=Math.sqrt(R())*1.0;fang[i]=a;fk[i]=.982+R()*.013;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,hot,0)});
+// кромка луча: яркая искрящая линия
+const EN=small?500:900,edge=cloud(EN,(i,p,c)=>{const rr=R();put(p,c,i,rr,(R()-.5)*.012,hot,1)});
+let prev=null;const fpow=new Float32Array(FN);
 // точки сервисов: ядро и расходящийся круг-отклик
 const BN=small?160:260,blips=T.map(t=>{const a=t.a*Math.PI/180;t.x=Math.cos(a)*t.r;t.y=Math.sin(a)*t.r;t.ang=a;t.glow=0;
  const o=cloud(BN,(i,p,c)=>{put(p,c,i,0,0,hot,1)});o.position.set(t.x,t.y,0);t.o=o;t.seed=Array.from({length:BN},()=>[R()*TAU,R()]);return o});
@@ -82,8 +86,17 @@ T.forEach((t,i)=>{
  const on=()=>t.hold=1,off=()=>t.hold=0;row.onmouseenter=on;row.onfocus=on;row.onmouseleave=off;row.onblur=off;l.onmouseenter=on;l.onmouseleave=off;rows.append(row)});
 function size(){const w=box.clientWidth;r.setSize(w,w,false)}
 addEventListener('resize',size);size();
-function draw(lead){
- sweep.rotation.z=lead;
+function draw(lead,dt=1){
+ for(let i=0;i<FN;i++)fpow[i]=Math.pow(fk[i],dt);
+ const step=prev===null?.05:Math.min(.3,((prev-lead)%TAU+TAU)%TAU);prev=lead;
+ edge.rotation.z=lead;
+ const fc=field.geometry.attributes.color.array;
+ for(let i=0;i<FN;i++){const d=((fang[i]-lead)%TAU+TAU)%TAU;
+  if(d<step+.01)fI[i]=.7+R()*.3;else fI[i]*=fpow[i];
+  if(R()<.0004)fI[i]=Math.max(fI[i],.5); // случайные вспышки шума
+  const k=fI[i]*(.85+R()*.15);fc[i*3]=hot.r*k;fc[i*3+1]=hot.g*k*(.8+fI[i]*.4);fc[i*3+2]=hot.b*k*(.6+fI[i]*.8)}
+ field.geometry.attributes.color.needsUpdate=true;
+ const ec=edge.geometry.attributes.color.array;for(let i=0;i<EN;i++){const k=.5+R()*.8;ec[i*3]=1*k;ec[i*3+1]=.55*k;ec[i*3+2]=.35*k}edge.geometry.attributes.color.needsUpdate=true;
  T.forEach(t=>{let d=((t.ang-lead)%TAU+TAU)%TAU;if(d>TAU-.06||d<.02)t.glow=1;t.glow=Math.max(t.glow*.988,t.hold?1:0,still?.7:0);
   const g=t.glow,p=t.o.geometry.attributes.position,c=t.o.geometry.attributes.color,ring=.03+(1-g)*.09;
   for(let i=0;i<BN;i++){const[a,q]=t.seed[i],core=i<BN*.45,rr=core?Math.sqrt(q)*.026:ring+(q-.5)*.008,k=core?.3+.7*g:g*g*.8;
@@ -91,6 +104,6 @@ function draw(lead){
   p.needsUpdate=c.needsUpdate=true;t.l.style.opacity=.35+.65*g;t.l.classList.toggle('on',g>.5)});
  r.render(sc,cam)}
 // луч идёт по часовой, как на настоящем радаре: полный круг за 6 секунд
-function tick(ts){draw(-(ts/1000)*TAU/6%TAU);requestAnimationFrame(tick)}
+let last=0;function tick(ts){const dt=last?Math.min(6,(ts-last)/16.7):1;last=ts;draw(-(ts/1000)*TAU/6%TAU,dt);requestAnimationFrame(tick)}
 if(still)draw(.6);else requestAnimationFrame(tick);
 </script>
