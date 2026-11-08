@@ -6,17 +6,17 @@
 :root{--bg:#07090f;--ink:#f1f3f8;--muted:#98a0b3;--line:rgba(255,255,255,.12);--accent:#ff5c35;--display:"Unbounded",system-ui,sans-serif;--body:"Manrope",system-ui,sans-serif;color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--body);overflow-x:hidden}
-.wrap{padding-left:max(32px,env(safe-area-inset-left,0px));padding-right:max(32px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1480px;margin-inline:auto;padding-left:max(clamp(32px,5vw,96px),env(safe-area-inset-left,0px));padding-right:max(clamp(32px,5vw,96px),env(safe-area-inset-right,0px))}
 nav{display:flex;justify-content:space-between;align-items:center;height:72px}
 .logo{font:700 15px/1 var(--display);letter-spacing:.01em}
 .enter{color:var(--ink);text-decoration:none;font-weight:700;border:1px solid var(--line);padding:10px 22px;border-radius:6px;transition:border-color .2s,background .2s}
 .enter:hover{border-color:var(--accent);background:rgba(255,92,53,.12)}
-.hero{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:32px;align-items:center;min-height:calc(100dvh - 72px);padding-bottom:40px}
+.hero{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:clamp(32px,4vw,80px);align-items:center;min-height:calc(100dvh - 72px);padding-bottom:40px}
 h1{font:700 clamp(32px,4vw,60px)/1.08 var(--display);letter-spacing:-.025em;margin:0 0 18px;text-wrap:balance}
 .lead{color:var(--muted);font-size:18px;margin:0 0 28px;max-width:36ch}
 .go{display:inline-block;background:var(--accent);color:#1b0802;font-weight:700;padding:13px 26px;border-radius:6px;text-decoration:none;white-space:nowrap}
 .go:active{transform:translateY(1px)}
-.radar{position:relative;width:min(100%,82dvh);aspect-ratio:1;justify-self:end}
+.radar{position:relative;width:min(100%,78dvh);aspect-ratio:1;justify-self:center}
 .radar canvas{position:absolute;inset:0;width:100%;height:100%}
 .blip{position:absolute;transform:translate(14px,-50%);font-size:13px;font-weight:700;white-space:nowrap;color:var(--ink);text-decoration:none;opacity:.35;transition:color .2s;pointer-events:auto}
 .blip.on{color:var(--accent)}
