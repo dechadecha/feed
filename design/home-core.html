@@ -18,7 +18,7 @@ h1{font:700 clamp(32px,4vw,60px)/1.08 var(--display);letter-spacing:-.025em;marg
 .go:active{transform:translateY(1px)}
 .radar{position:relative;width:min(100%,78dvh);aspect-ratio:1;justify-self:center}
 .radar canvas{position:absolute;inset:0;width:100%;height:100%}
-.blip{position:absolute;transform:translate(12px,-50%);padding:3px 8px;border-radius:4px;background:rgba(7,9,15,.82);font-size:13px;font-weight:700;white-space:nowrap;color:var(--ink);text-decoration:none;opacity:.35;transition:color .2s;pointer-events:auto}
+.blip{position:absolute;transform:translate(12px,-50%);padding:3px 8px;border-radius:4px;background:rgba(7,9,15,.82);font-size:13px;font-weight:700;white-space:nowrap;color:var(--ink);text-decoration:none;opacity:.7;transition:color .2s;pointer-events:auto}
 .blip.on{color:#fff;box-shadow:inset 2px 0 0 var(--accent)}
 .list{padding-block:40px 120px;border-top:1px solid var(--line)}
 .list h2{font:700 clamp(22px,2.4vw,32px)/1.2 var(--display);margin:0 0 28px}
@@ -60,7 +60,7 @@ r.setPixelRatio(Math.min(devicePixelRatio,2));
 const sc=new THREE.Scene(),V=1.12,cam=new THREE.OrthographicCamera(-V,V,V,-V,.1,10);cam.position.z=5;
 const hot=new THREE.Color('#ff5c35'),cold=new THREE.Color('#aeb8d4');
 function cloud(n,fill){const p=new Float32Array(n*3),c=new Float32Array(n*3);for(let i=0;i<n;i++)fill(i,p,c);const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(p,3));g.setAttribute('color',new THREE.BufferAttribute(c,3));
- const o=new THREE.Points(g,new THREE.PointsMaterial({size:small?2:2.6,sizeAttenuation:false,vertexColors:true,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));sc.add(o);return o}
+ const o=new THREE.Points(g,new THREE.PointsMaterial({size:small?2.3:3,sizeAttenuation:false,vertexColors:true,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));sc.add(o);return o}
 const put=(p,c,i,x,y,col,k)=>{p[i*3]=x;p[i*3+1]=y;c[i*3]=col.r*k;c[i*3+1]=col.g*k;c[i*3+2]=col.b*k};
 // фон: кольца, перекрестье и шкала по краю
 cloud(small?5000:9000,(i,p,c)=>{const k=i%10;
@@ -92,16 +92,16 @@ function draw(lead,dt=1){
  edge.rotation.z=lead;
  const fc=field.geometry.attributes.color.array;
  for(let i=0;i<FN;i++){const d=((fang[i]-lead)%TAU+TAU)%TAU;
-  if(d<step+.01)fI[i]=.7+R()*.3;else fI[i]*=fpow[i];
+  if(d<step+.01)fI[i]=1+R()*.4;else fI[i]*=fpow[i];
   if(R()<.0004)fI[i]=Math.max(fI[i],.5); // случайные вспышки шума
   const k=fI[i]*(.85+R()*.15);fc[i*3]=hot.r*k;fc[i*3+1]=hot.g*k*(.8+fI[i]*.4);fc[i*3+2]=hot.b*k*(.6+fI[i]*.8)}
  field.geometry.attributes.color.needsUpdate=true;
  const ec=edge.geometry.attributes.color.array;for(let i=0;i<EN;i++){const k=.5+R()*.8;ec[i*3]=1*k;ec[i*3+1]=.55*k;ec[i*3+2]=.35*k}edge.geometry.attributes.color.needsUpdate=true;
  T.forEach(t=>{let d=((t.ang-lead)%TAU+TAU)%TAU;if(d>TAU-.06||d<.02)t.glow=1;t.glow=Math.max(t.glow*.988,t.hold?1:0,still?.7:0);
   const g=t.glow,p=t.o.geometry.attributes.position,c=t.o.geometry.attributes.color,ring=.035+(1-g)*.17;
-  for(let i=0;i<BN;i++){const[a,q]=t.seed[i],core=i<BN*.45,rr=core?Math.sqrt(q)*.026:ring+(q-.5)*.008,k=core?.3+.7*g:g*g*.8;
+  for(let i=0;i<BN;i++){const[a,q]=t.seed[i],core=i<BN*.45,rr=core?Math.sqrt(q)*.026:ring+(q-.5)*.008,k=core?.6+.9*g:g*g*1.1;
    p.array[i*3]=Math.cos(a)*rr;p.array[i*3+1]=Math.sin(a)*rr;c.array[i*3]=hot.r*k;c.array[i*3+1]=hot.g*k;c.array[i*3+2]=hot.b*k}
-  p.needsUpdate=c.needsUpdate=true;t.l.style.opacity=.35+.65*g;t.l.classList.toggle('on',g>.5)});
+  p.needsUpdate=c.needsUpdate=true;t.l.style.opacity=.7+.3*g;t.l.classList.toggle('on',g>.5)});
  r.render(sc,cam)}
 // луч идёт по часовой, как на настоящем радаре: полный круг за 6 секунд
 let last=0;function tick(ts){const dt=last?Math.min(6,(ts-last)/16.7):1;last=ts;draw(-(ts/1000)*TAU/6%TAU,dt);requestAnimationFrame(tick)}
