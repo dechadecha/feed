@@ -70,6 +70,7 @@ cloud(small?5000:9000,(i,p,c)=>{const k=i%10;
 // луч как на ЭЛТ: не картинка, а люминофор. Луч поджигает зёрна, каждое гаснет со своей скоростью
 const FN=small?14000:30000,fang=new Float32Array(FN),fI=new Float32Array(FN),fk=new Float32Array(FN);
 const field=cloud(FN,(i,p,c)=>{const a=R()*TAU,rr=Math.sqrt(R())*1.0;fang[i]=a;fk[i]=.966+R()*.02;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,hot,0)});
+field.material.size=small?2:2.6; // след луча как в прошлой версии
 // кромка луча: яркая искрящая линия
 const EN=small?500:900,edge=cloud(EN,(i,p,c)=>{const rr=R();put(p,c,i,rr,(R()-.5)*.012,hot,1)});
 let prev=null;const fpow=new Float32Array(FN);
@@ -92,7 +93,7 @@ function draw(lead,dt=1){
  edge.rotation.z=lead;
  const fc=field.geometry.attributes.color.array;
  for(let i=0;i<FN;i++){const d=((fang[i]-lead)%TAU+TAU)%TAU;
-  if(d<step+.01)fI[i]=1+R()*.4;else fI[i]*=fpow[i];
+  if(d<step+.01)fI[i]=.7+R()*.3;else fI[i]*=fpow[i];
   if(R()<.0004)fI[i]=Math.max(fI[i],.5); // случайные вспышки шума
   const k=fI[i]*(.85+R()*.15);fc[i*3]=hot.r*k;fc[i*3+1]=hot.g*k*(.8+fI[i]*.4);fc[i*3+2]=hot.b*k*(.6+fI[i]*.8)}
  field.geometry.attributes.color.needsUpdate=true;
