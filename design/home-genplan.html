@@ -1,0 +1,65 @@
+<title>Генплан Feed Platform</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Manrope:wght@400;500;700&display=swap">
+<style>
+/* Лейаут: главная как генплан квартала. Каждый сервис это участок, выбор участка открывает его паспорт. */
+:root{--bg:#0e2a2b;--panel:#143637;--ink:#e9f1ee;--muted:#a3bab5;--road:#1d4546;--block:#17393a;--accent:#ff8a5c;--on-accent:#2a1007;--line:#2b5353;
+--display:"Unbounded",system-ui,sans-serif;--body:"Manrope",system-ui,sans-serif;color-scheme:dark}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--bg:#e4edea;--panel:#f6faf8;--ink:#0f2a2a;--muted:#47605c;--road:#fbfdfc;--block:#d3e0dc;--accent:#c8461a;--on-accent:#fff;--line:#bccdc8;color-scheme:light}}
+:root[data-theme="light"]{--bg:#e4edea;--panel:#f6faf8;--ink:#0f2a2a;--muted:#47605c;--road:#fbfdfc;--block:#d3e0dc;--accent:#c8461a;--on-accent:#fff;--line:#bccdc8;color-scheme:light}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.55 var(--body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto;padding-bottom:40px}
+nav{display:flex;justify-content:space-between;align-items:center;height:68px}
+.logo{font:700 15px/1 var(--display)}
+.btn{display:inline-block;font-weight:700;padding:11px 22px;border-radius:999px;background:var(--accent);color:var(--on-accent);text-decoration:none;white-space:nowrap}
+.btn:active{transform:scale(.98)}
+h1{font:700 clamp(28px,4.2vw,52px)/1.12 var(--display);letter-spacing:-.02em;margin:20px 0 12px;max-width:17ch;text-wrap:balance}
+.lead{color:var(--muted);font-size:18px;margin:0 0 28px;max-width:52ch}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px}
+.plan{position:relative;min-width:0;aspect-ratio:16/10;border-radius:16px;overflow:hidden;background:var(--road)}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.lot{position:absolute;border:0;border-radius:16px;font:700 clamp(12px,1.2vw,15px)/1.25 var(--body);color:var(--ink);background:var(--panel);padding:10px;cursor:pointer;text-align:left;transition:transform .2s,background .2s}
+.lot:hover{transform:translateY(-3px)}
+.lot:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.lot[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
+.card{background:var(--panel);border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.card h2{font:700 21px/1.25 var(--display);margin:0}
+.card p{margin:0;color:var(--muted)}
+.facts{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.card .btn{margin-top:auto;text-align:center}
+.card .wait{margin-top:auto;font-weight:700;color:var(--muted)}
+@media (max-width:860px){.stage{grid-template-columns:minmax(0,1fr)}.plan{aspect-ratio:auto;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px;background:transparent;overflow:visible}canvas{display:none}.lot{position:static;width:auto!important;height:auto!important;min-height:76px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<div class="wrap">
+  <nav><span class="logo">Feed Platform</span><a class="btn" href="#plan">Войти</a></nav>
+  <h1>Всё для рекламы новостроек на одном участке</h1>
+  <p class="lead">Выбери сервис на генплане. Каждый участок решает одну задачу маркетолога.</p>
+  <div class="stage" id="plan">
+    <div class="plan">
+      <canvas id="c" aria-hidden="true"></canvas>
+      <button class="lot" data-i="0" style="left:5%;top:7%;width:44%;height:50%">Генератор фидов</button>
+      <button class="lot" data-i="1" style="left:53%;top:7%;width:42%;height:33%">Карта проектов</button>
+      <button class="lot" data-i="2" style="left:53%;top:45%;width:20%;height:47%">Проверка фидов</button>
+      <button class="lot" data-i="3" style="left:5%;top:63%;width:44%;height:29%">Лот-монитор</button>
+    </div>
+    <aside class="card" aria-live="polite"><h2 id="t"></h2><p id="d"></p><ul class="facts" id="f"></ul><a class="btn" id="go" href="#plan">Открыть</a><span class="wait" id="w" hidden>Скоро</span></aside>
+  </div>
+</div>
+<script>
+const data=[
+ {t:'Генератор фидов',d:'Ссылка на квартиры застройщика превращается в готовые фиды.',f:['Директ, Яндекс Недвижимость, Циан, Авито','ЖК и корпуса определяются сами','Обновление раз в сутки'],on:1},
+ {t:'Карта проектов',d:'Участки и проекты конкурентов на одной карте.',f:['Данные собираются каждый день','Фильтры по застройщикам'],on:1},
+ {t:'Проверка фидов',d:'Ошибки и заполненность любого фида по правилам площадки.',f:['Отчёт для подрядчика','Выгрузка в Excel']},
+ {t:'Лот-монитор',d:'Что подорожало, продалось и появилось за день.',f:['История цен по лотам','Цена за метр по ЖК']},
+];
+const $=i=>document.getElementById(i),lots=[...document.querySelectorAll('.lot')];
+function pick(i){const x=data[i];lots.forEach((l,k)=>l.setAttribute('aria-pressed',k===i));$('t').textContent=x.t;$('d').textContent=x.d;
+ $('f').replaceChildren(...x.f.map(s=>Object.assign(document.createElement('li'),{textContent:s})));$('go').hidden=!x.on;$('w').hidden=!!x.on}
+lots.forEach((l,i)=>l.onclick=()=>pick(i));pick(0);
+function draw(){const c=$('c'),r=c.getBoundingClientRect();if(!r.width)return;c.width=r.width;c.height=r.height;const g=c.getContext('2d'),s=getComputedStyle(document.documentElement);
+ g.fillStyle=s.getPropertyValue('--block').trim();let seed=11;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+ for(let y=0;y<r.height;y+=34)for(let x=(y/34%2)*16;x<r.width;x+=52){if(rnd()>.35)g.fillRect(x,y,30+rnd()*14,20)}}
+draw();addEventListener('resize',draw);
+</script>

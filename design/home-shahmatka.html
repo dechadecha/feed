@@ -1,0 +1,76 @@
+<title>Шахматка Feed Platform</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Лейаут: главная как шахматка продаж. Сервисы занимают ячейки дома, вокруг обычные квартиры. */
+:root{--bg:#eef0f3;--surface:#fff;--ink:#14171f;--muted:#5a6272;--line:#d5d9e0;--accent:#1f46e0;--on-accent:#fff;--c1:#dfe3ea;--c2:#c5ccd8;--c3:#9fb0ee;
+--display:"Onest",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131a;--surface:#191d27;--ink:#eceff5;--muted:#9aa3b5;--line:#2b3140;--accent:#6f8bff;--on-accent:#0d1120;--c1:#1d222e;--c2:#2a3142;--c3:#3a4c9c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10131a;--surface:#191d27;--ink:#eceff5;--muted:#9aa3b5;--line:#2b3140;--accent:#6f8bff;--on-accent:#0d1120;--c1:#1d222e;--c2:#2a3142;--c3:#3a4c9c;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--display);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1200px;margin:0 auto}
+nav{display:flex;justify-content:space-between;align-items:center;height:68px}
+.logo{font-weight:800;letter-spacing:-.02em;font-size:18px}
+a{color:inherit}
+.btn{display:inline-block;background:var(--accent);color:var(--on-accent);font-weight:700;padding:11px 20px;border-radius:4px;text-decoration:none;white-space:nowrap;transition:transform .15s}
+.btn:active{transform:translateY(1px)}
+.btn:focus-visible,.tool:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px;align-items:center;padding-block:40px 56px}
+h1{font-size:clamp(36px,5vw,62px);line-height:1.04;letter-spacing:-.035em;font-weight:800;margin:0 0 18px;text-wrap:balance}
+.lead{color:var(--muted);font-size:18px;max-width:46ch;margin:0}
+.chess{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px}
+.chess i{aspect-ratio:1;background:var(--c1);border-radius:2px;transition:background .25s}
+.chess i.b{background:var(--c2)}.chess i.c{background:var(--c3)}.chess i.on{background:var(--accent)}
+.caption{font:400 13px/1.4 var(--mono);color:var(--muted);margin-top:10px}
+.tools{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;padding-bottom:64px}
+.tool{background:var(--surface);border-radius:4px;padding:24px;text-decoration:none;display:flex;flex-direction:column;gap:10px;min-width:0;min-height:210px;transition:transform .2s,background .2s}
+a.tool:hover{transform:translateY(-3px)}
+.tool.main{grid-column:span 4;background:var(--accent);color:var(--on-accent);min-height:280px}
+.tool.main p{color:inherit;opacity:.85}
+.tool.map{grid-column:span 2}.tool.soon{grid-column:span 3;background:transparent;border:1px dashed var(--line);min-height:170px}
+.tool h2{font-size:26px;line-height:1.15;letter-spacing:-.02em;margin:0;font-weight:700}
+.tool.main h2{font-size:38px}
+.tool p{margin:0;color:var(--muted);max-width:44ch}
+.tag{font:500 13px/1 var(--mono);margin-top:auto}
+@media (max-width:768px){.hero{grid-template-columns:minmax(0,1fr);gap:28px;padding-block:16px 32px}.tools{grid-template-columns:minmax(0,1fr)}.tool.main,.tool.map,.tool.soon{grid-column:auto;min-height:0}.tool.main h2{font-size:30px}.tag{margin-top:8px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<div class="wrap">
+  <nav><span class="logo">Feed Platform</span><a class="btn" href="#tools">Войти</a></nav>
+  <section class="hero">
+    <div>
+      <h1>Инструменты для продаж новостроек</h1>
+      <p class="lead">Фиды, карта конкурентов и проверки для тех, кто ведёт рекламу жилых комплексов.</p>
+    </div>
+    <div>
+      <div class="chess" id="chess" aria-hidden="true"></div>
+      <p class="caption" id="cap">Пример шахматки, наведи на сервис</p>
+    </div>
+  </section>
+  <section class="tools" id="tools">
+    <a class="tool main" href="#tools" data-n="34" data-c="Генератор: лоты с сайта уходят в фид">
+      <h2>Генератор фидов</h2>
+      <p>Вставь ссылку на квартиры застройщика и получи фиды для Директа, Яндекс Недвижимости, Циана и Авито.</p>
+      <span class="tag">6 форматов, обновление раз в сутки</span>
+    </a>
+    <a class="tool map" href="#tools" data-n="18" data-c="Карта: что строят конкуренты рядом">
+      <h2>Карта проектов</h2>
+      <p>Участки и проекты конкурентов на одной карте.</p>
+      <span class="tag">Москва</span>
+    </a>
+    <div class="tool soon"><h2>Проверка фидов</h2><p>Ошибки и заполненность любого фида по правилам площадки.</p><span class="tag">Скоро</span></div>
+    <div class="tool soon"><h2>Лот-монитор</h2><p>Что подорожало, продалось и появилось за день.</p><span class="tag">Скоро</span></div>
+  </section>
+</div>
+<script>
+const chess=document.getElementById('chess'),cap=document.getElementById('cap');
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const cells=[...Array(96)].map(()=>{const i=document.createElement('i'),r=rnd();i.className=r>.8?'c':r>.45?'b':'';chess.append(i);return i});
+const base=cap.textContent;
+document.querySelectorAll('[data-n]').forEach(t=>{
+  const on=()=>{const n=+t.dataset.n;cells.forEach((c,k)=>c.classList.toggle('on',(k*37)%96<n));cap.textContent=t.dataset.c};
+  const off=()=>{cells.forEach(c=>c.classList.remove('on'));cap.textContent=base};
+  t.addEventListener('mouseenter',on);t.addEventListener('focus',on);t.addEventListener('mouseleave',off);t.addEventListener('blur',off);
+});
+</script>

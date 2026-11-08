@@ -1,0 +1,91 @@
+<title>Выдача Feed Platform</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Лейаут: главная притворяется поиском. Вводишь задачу, сервисы выстраиваются как объявления. Палитра шахматки. */
+:root{--bg:#eef0f3;--surface:#fff;--ink:#14171f;--muted:#5a6272;--line:#d5d9e0;--accent:#1f46e0;--on:#fff;--tint:#dfe5fb;--c2:#c5ccd8;--d:"Onest",system-ui,sans-serif;--m:"IBM Plex Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131a;--surface:#191d27;--ink:#eceff5;--muted:#9aa3b5;--line:#2b3140;--accent:#6f8bff;--on:#0d1120;--tint:#232c52;--c2:#2a3142;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10131a;--surface:#191d27;--ink:#eceff5;--muted:#9aa3b5;--line:#2b3140;--accent:#6f8bff;--on:#0d1120;--tint:#232c52;--c2:#2a3142;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--d);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1120px;margin:0 auto}
+nav{display:flex;justify-content:space-between;align-items:center;height:68px}
+nav b{font-weight:800;font-size:18px;letter-spacing:-.02em}
+.enter{color:var(--accent);font-weight:700;text-decoration:none}
+h1{font-size:clamp(34px,5.4vw,72px);line-height:1.03;letter-spacing:-.04em;font-weight:800;margin:26px 0 24px;max-width:15ch;text-wrap:balance}
+.bar{display:flex;align-items:center;gap:10px;background:var(--surface);border:2px solid var(--accent);border-radius:10px;padding:6px 6px 6px 18px;box-shadow:6px 6px 0 var(--accent)}
+.bar label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#q{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--ink);font:500 clamp(17px,2vw,22px)/1.3 var(--d);padding:12px 0}
+#q::placeholder{color:var(--muted)}
+.find{border:0;background:var(--accent);color:var(--on);font:700 16px var(--d);padding:13px 24px;border-radius:6px;cursor:pointer;transition:transform .12s}
+.find:active{transform:translate(2px,2px)}
+.find:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.hints{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}
+.hints button{all:unset;cursor:pointer;background:var(--tint);padding:6px 12px;border-radius:6px;font-size:14px;transition:transform .15s}
+.hints button:hover{transform:translateY(-2px)}.hints button:focus-visible{outline:2px solid var(--accent)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:40px;padding-block:36px 56px}
+.meta{font:400 13px var(--m);color:var(--muted);margin:0 0 14px}
+#res{display:flex;flex-direction:column;gap:6px;position:relative}
+.ad{background:var(--surface);padding:18px 20px;border-radius:8px;transition:transform .45s cubic-bezier(.16,1,.3,1),opacity .3s,background .2s}
+.ad.dim{opacity:.38}
+.ad.top{background:var(--tint)}
+.url{font:400 13px var(--m);color:var(--muted);display:flex;gap:10px;align-items:center}
+.url em{font-style:normal;color:var(--accent);font-weight:500}
+.ad h2{font-size:21px;font-weight:700;letter-spacing:-.015em;margin:4px 0 2px;color:var(--accent)}
+.ad h2 a{color:inherit;text-decoration:none}.ad h2 a:hover{text-decoration:underline}
+.ad p{margin:0;color:var(--muted);max-width:60ch}
+mark{background:transparent;color:var(--ink);font-weight:700}
+aside{min-width:0}
+.auction{position:sticky;top:20px}
+.auction h3{font-size:18px;margin:0 0 6px;letter-spacing:-.015em}
+.auction p{color:var(--muted);margin:0 0 14px;font-size:14px}
+.bid{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;margin-bottom:12px;font-size:14px}
+.bid u{grid-column:1/-1;height:7px;background:var(--accent);border-radius:2px;width:calc(var(--w)*1%);transition:width .5s cubic-bezier(.16,1,.3,1)}
+.bid span:nth-child(2){font-family:var(--m)}
+@media (max-width:860px){.grid{grid-template-columns:minmax(0,1fr);gap:24px}.auction{position:static}.bar{box-shadow:4px 4px 0 var(--accent)}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<div class="wrap">
+  <nav><b>Feed Platform</b><a class="enter" href="#q">Войти</a></nav>
+  <h1>Что нужно сделать сегодня?</h1>
+  <form class="bar" id="f"><label for="q">Задача</label><input id="q" autocomplete="off"><button class="find">Найти</button></form>
+  <div class="hints" id="hints"></div>
+  <div class="grid">
+    <section><p class="meta" id="count"></p><div id="res"></div></section>
+    <aside class="auction"><h3>Аукцион сервисов</h3><p>Ставки растут вместе с совпадением по вашей задаче.</p><div id="bids"></div></aside>
+  </div>
+</div>
+<script>
+const T=[
+ {n:'Генератор фидов',u:'feedgen',d:'Ссылка на сайт превращается в фиды для Директа, Циана, Авито и Яндекс Недвижимости.',k:'фид фиды директ циан авито yml товарная кампания недвижимость каталог',live:1},
+ {n:'Карта проектов',u:'map',d:'Проекты конкурентов на одной карте, данные обновляются сами.',k:'карта конкуренты проекты жк участки',live:1},
+ {n:'Конкурентный анализ',u:'competitors',d:'Кто рекламируется рядом с вами и какие у него предложения.',k:'конкуренты анализ реклама объявления офферы'},
+ {n:'Транскрибация звонков',u:'calls',d:'Запись разговора становится текстом для разбора.',k:'звонки транскрибация текст запись менеджер разговор'},
+ {n:'Разбор заявок',u:'leads',d:'Какие заявки целевые и откуда они пришли.',k:'заявки лиды качество целевые crm'},
+ {n:'Сбор семантики',u:'wordstat',d:'Запросы из Вордстата, собранные и очищенные.',k:'семантика ключи запросы вордстат минус слова'},
+ {n:'Скрины выдачи',u:'serp',d:'Что показывает поиск в нужном городе и в нужный час.',k:'выдача скрины поиск мониторинг объявления конкуренты'},
+ {n:'Медиаплан',u:'plan',d:'Бюджет и прогноз по кампаниям за пару минут.',k:'медиаплан бюджет прогноз cpa лиды план'},
+];
+const hints=['собрать фид для циана','разобрать звонки','посчитать бюджет','посмотреть конкурентов'];
+const $=i=>document.getElementById(i);
+const rows=T.map(t=>{const a=document.createElement('article');a.className='ad';
+ const u=document.createElement('div');u.className='url';u.append(Object.assign(document.createElement('em'),{textContent:t.live?'Работает':'Скоро'}),'example.invalid/'+t.u);
+ const h=document.createElement('h2'),l=document.createElement('a');l.href='#q';l.textContent=t.n;h.append(l);
+ a.append(u,h,Object.assign(document.createElement('p'),{textContent:t.d}));$('res').append(a);return{t,a}});
+const bids=T.slice(0,5).map(t=>{const b=document.createElement('div');b.className='bid';b.innerHTML='<span></span><span></span><u></u>';b.firstChild.textContent=t.n;$('bids').append(b);return{t,b}});
+function score(t,q){const w=q.toLowerCase().split(/\s+/).filter(x=>x.length>2);return w.reduce((s,x)=>s+(t.k.includes(x.slice(0,Math.max(4,x.length-2)))?1:0),0)}
+function run(){const q=$('q').value,ranked=rows.map((r,i)=>({...r,i,s:score(r.t,q)})).sort((a,b)=>b.s-a.s||a.i-b.i),any=ranked[0].s>0;
+ const first=rows.map(r=>r.a.getBoundingClientRect().top);
+ ranked.forEach(r=>$('res').append(r.a));
+ rows.forEach((r,i)=>{const d=first[i]-r.a.getBoundingClientRect().top;r.a.style.transition='none';r.a.style.transform=`translateY(${d}px)`;r.a.offsetHeight;r.a.style.transition='';r.a.style.transform=''});
+ ranked.forEach((r,k)=>{r.a.classList.toggle('top',any&&k===0);r.a.classList.toggle('dim',any&&r.s===0)});
+ $('count').textContent=any?`Подходит сервисов: ${ranked.filter(r=>r.s).length} из ${T.length}`:`Сервисов в наборе: ${T.length}`;
+ const pool=[...ranked].slice(0,5);bids.forEach((x,k)=>{const r=pool[k];x.b.children[0].textContent=r.t.n;const v=any?Math.max(14,r.s*42+24-k*6):52-k*8;x.b.children[1].textContent=(v*3.7).toFixed(0)+' ₽';x.b.children[2].style.setProperty('--w',Math.min(100,v))})}
+$('q').addEventListener('input',run);$('f').addEventListener('submit',e=>{e.preventDefault();run()});
+hints.forEach(h=>{const b=document.createElement('button');b.type='button';b.textContent=h;b.onclick=()=>{stop=true;$('q').value=h;run()};$('hints').append(b)});
+run();
+let stop=matchMedia('(prefers-reduced-motion:reduce)').matches,hi=0,ch=0;
+$('q').addEventListener('focus',()=>{stop=true;$('q').placeholder='Опиши задачу'});
+function type(){if(stop)return;const s=hints[hi];$('q').placeholder=s.slice(0,++ch);if(ch>=s.length){ch=0;hi=(hi+1)%hints.length;setTimeout(type,1500)}else setTimeout(type,70)}
+if(stop)$('q').placeholder='Опиши задачу';else type();
+</script>

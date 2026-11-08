@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Генератор фидов</title>
+<style>
+:root{--bg:#f6f6f3;--card:#fff;--ink:#1c1c1a;--muted:#6d6d66;--line:#e2e2dc;--accent:#1f5f4a;--accent-ink:#fff;--warn-bg:#fdf3dc;--warn:#7a5500;--err-bg:#fbe6e3;--err:#962c1f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:40px 16px 80px}
+h1{font-size:28px;margin:0 0 4px}
+h2{font-size:18px;margin:36px 0 12px}
+p{margin:0 0 12px}
+.muted{color:var(--muted);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:16px}
+form.row,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);min-width:0;flex:1 1 260px}
+button,a.btn{font:inherit;font-weight:600;padding:10px 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none;white-space:nowrap}
+button.ghost,a.btn.ghost{background:transparent;color:var(--accent)}
+button.danger{background:transparent;color:var(--err);border-color:var(--line)}
+button:disabled{opacity:.5;cursor:default}
+.note{padding:10px 12px;border-radius:8px;margin-top:10px;font-size:14px;background:var(--warn-bg);color:var(--warn)}
+.note.err{background:var(--err-bg);color:var(--err)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:12px}
+th,td{text-align:left;padding:6px 10px 6px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:500}
+code{font-size:13px;word-break:break-all}
+label{display:block;font-size:14px;color:var(--muted);margin:14px 0 4px}
+.feed h3{font-size:16px;margin:0}
+.feed .row{margin-top:10px}
+[hidden]{display:none!important}
+#overlay{position:fixed;inset:0;background:rgba(20,20,18,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
+#overlay .box{background:var(--card);border-radius:12px;padding:24px;width:100%;max-width:420px}
+#overlay h3{margin:0 0 12px;font-size:18px}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;position:relative}
+.bar i{display:block;height:100%;background:var(--accent);width:0;transition:width .4s}
+.bar.run i{width:35%;position:absolute;animation:slide 1.4s ease-in-out infinite}
+@keyframes slide{from{left:-35%}to{left:100%}}
+@media (prefers-reduced-motion:reduce){.bar.run i{animation:none;width:100%;opacity:.5}}
+label.check{display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:15px;margin:8px 0}
+label.check input{flex:none;margin-top:5px}
+.sub{margin:0 0 8px 26px}
+.hint{display:block;color:var(--muted);font-size:13px}
+.ok{color:var(--accent)}.bad{color:var(--err)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 12px}
+button.link{all:unset;cursor:pointer;color:var(--err);font-size:13px;margin-left:6px}
+select.add{flex:none;width:auto;margin-top:10px;color:var(--accent);font-weight:600;border-style:dashed}
+.sub label:not(.check){margin-top:10px}
+.file{padding:10px 0;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Генератор фидов</h1>
+  <p class="muted">Вставь ссылку на страницу со списком квартир. Отметь площадки и получи ссылки на фиды. Они обновляются раз в сутки.</p>
+
+  <div class="card">
+    <form class="row" id="form">
+      <input id="url" type="url" required placeholder="https://сайт.ru/catalog/" aria-label="Адрес страницы">
+      <button id="go">Найти квартиры</button>
+    </form>
+    <p class="muted" id="progress" role="status" hidden style="margin:12px 0 0"></p>
+    <div class="note err" id="error" hidden></div>
+  </div>
+
+  <div class="card" id="preview" hidden>
+    <h2 style="margin-top:0" id="found"></h2>
+    <div id="warnings"></div>
+    <label for="name">Название ЖК</label>
+    <input id="name" maxlength="60" style="width:100%">
+    <div id="groupBox" hidden>
+      <label for="group">На сайте несколько ЖК. Какой берём?</label>
+      <select id="group" style="width:100%"></select>
+    </div>
+    <div class="scroll"><table id="sample"></table></div>
+    <p class="muted" style="margin-top:12px">Проверь пару ссылок из таблицы, прежде чем собирать.</p>
+    <h2>Площадки</h2>
+    <div id="platforms"></div>
+    <label class="check"><input type="checkbox" id="csv"> Также CSV-файл для Excel</label>
+    <button id="make" style="margin-top:14px">Собрать фиды</button>
+  </div>
+
+  <h2>Фиды</h2>
+  <div id="feeds"><p class="muted">Загружаю…</p></div>
+</main>
+<div id="overlay" hidden role="alertdialog" aria-modal="true" aria-labelledby="ovTitle">
+  <div class="box">
+    <h3 id="ovTitle"></h3>
+    <div class="bar run" id="ovBar"><i></i></div>
+    <p class="muted" id="ovText" role="status" style="margin:10px 0 0"></p>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let draft = null, groups = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Ошибка ' + r.status);
+  return data;
+}
+
+async function wait(job) {
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1500));
+    const s = await api('api/job/' + job);
+    if (s.done) {
+      if (!s.ok) throw new Error(s.error);
+      return s.result;
+    }
+    if ($('overlay').hidden) $('progress').textContent = s.log + '…';
+    else {
+      $('ovText').textContent = s.log + '…';
+      const m = /(\d+) из (\d+)/.exec(s.log);
+      $('ovBar').classList.toggle('run', !m);
+      $('ovBar').firstElementChild.style.width = m ? Math.round(m[1] / m[2] * 100) + '%' : '';
+    }
+  }
+}
+
+function busy(text) {
+  $('overlay').hidden = !text;
+  $('ovTitle').textContent = text || '';
+  $('ovText').textContent = 'Запускаю…';
+  $('ovBar').classList.add('run');
+  $('ovBar').firstElementChild.style.width = '';
+  $('go').disabled = $('make').disabled = !!text;
+  if (text) $('error').hidden = true;
+}
+
+function fail(e) {
+  busy('');
+  $('error').textContent = e.message;
+  $('error').hidden = false;
+}
+
+const money = v => v ? Math.round(v).toLocaleString('ru-RU') + ' ₽' : '—';
+
+function cell(tr, value, href) {
+  const td = tr.insertCell();
+  if (href) {
+    const a = document.createElement('a');
+    a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = value;
+    td.append(a);
+  } else td.textContent = value ?? '—';
+}
+
+function showPreview(r) {
+  draft = r.draft; groups = r.groups; found = null; missing = r.missing || {}; values = {...(r.hints || {})}; autoKeys = new Set(Object.keys(r.hints || {})); reveal = new Set(); touched = new Set(); pick = {}; manual = {};
+  $('found').textContent = `Нашла квартир: ${r.count}`;
+  $('name').value = r.name;
+  $('warnings').replaceChildren(...r.warnings.map(w => {
+    const d = document.createElement('div'); d.className = 'note'; d.textContent = w; return d;
+  }));
+  $('groupBox').hidden = !groups;
+  $('group').replaceChildren();
+  if (groups) {
+    const all = new Option(`Все (${r.count})`, '');
+    $('group').add(all);
+    Object.entries(groups.values).forEach(([v, n]) => $('group').add(new Option(`${(groups.labels || {})[v] || v} (${n})`, v)));
+  }
+  const t = $('sample'); t.replaceChildren();
+  const h = t.createTHead().insertRow();
+  ['Ссылка', 'Комнат', 'Площадь', 'Этаж', 'Цена', 'Старая цена', 'План'].forEach(x => {
+    const th = document.createElement('th'); th.textContent = x; h.append(th);
+  });
+  const b = t.createTBody();
+  r.sample.forEach(l => {
+    const tr = b.insertRow();
+    cell(tr, 'открыть', /^https?:/.test(l.url) ? l.url : null);
+    cell(tr, l.rooms === 0 ? 'студия' : l.rooms);
+    cell(tr, l.area + ' м²');
+    cell(tr, l.floor);
+    cell(tr, money(l.price));
+    cell(tr, money(l.oldprice));
+    cell(tr, l.plan ? 'есть' : 'нет', l.plan && /^https?:/.test(l.plan) ? l.plan : null);
+  });
+  $('preview').hidden = false;
+  buildPlatforms();
+  draw();
+  loadMatches();
+}
+
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('preview').hidden = true;
+  busy('Ищу квартиры на сайте');
+  try {
+    const {job} = await api('api/analyze', {url: $('url').value});
+    showPreview(await wait(job));
+    busy('');
+  } catch (err) { fail(err); }
+});
+
+const PLATFORMS = [
+  {id: 'direct', name: 'Яндекс Директ', on: true, subs: [
+    {fmt: 'yml', name: 'YML', on: true, hint: 'Обычный фид: есть старая цена, отдельного тега адреса нет'},
+    {fmt: 'direct_yrl', name: 'YRL', hint: 'Есть адрес, старой цены нет'},
+    {fmt: 'direct_realty', name: 'Кампании «Недвижимость»', hint: 'Оплата за звонки, нужен договор с Яндексом. Два файла: объекты и ставки'}]},
+  {id: 'realty', name: 'Яндекс Недвижимость', subs: [{fmt: 'realty', name: 'Квартиры в новостройке', on: true, hint: 'Старая цена передаётся как скидка'}]},
+  {id: 'cian', name: 'Циан', subs: [{fmt: 'cian', name: 'Квартиры в новостройке', on: true, hint: 'Проверяется по схеме Циана при сборке'}]},
+  {id: 'avito', name: 'Авито', subs: [{fmt: 'avito', name: 'Квартиры в новостройке', on: true, hint: 'Адрес берётся из справочника Авито'}]},
+];
+// need — без поля фид не собрать; opt — появляется по кнопке «+ добавить поле»
+const FIELDS = [
+  {key: 'city', name: 'Город', need: ['direct_yrl', 'realty']},
+  {key: 'address', name: 'Адрес: улица и дом', need: ['direct_realty', 'realty', 'cian'], opt: ['direct_yrl']},
+  {key: 'phone', name: 'Телефон', need: ['direct_realty', 'realty', 'cian', 'avito']},
+  {key: 'org', name: 'Название продавца', need: ['direct_yrl'], opt: ['direct_realty', 'realty', 'avito']},
+  {key: 'inn', name: 'ИНН застройщика', need: ['cian']},
+  {key: 'cost_per_call', name: 'Ставка за звонок, ₽', need: ['direct_realty']},
+  {key: 'floors', name: 'Этажей в доме', opt: ['cian', 'avito']},
+  {key: 'due', name: 'Срок сдачи (4 кв. 2027)', opt: ['direct_yrl', 'realty', 'cian']},
+  {key: 'email', name: 'Email', opt: ['realty']},
+  {key: 'seller', name: 'Кто продаёт', opt: ['direct_yrl', 'direct_realty', 'realty'], options: ['застройщик', 'агентство']},
+  {key: 'deal_status', name: 'Тип сделки', opt: ['direct_realty', 'realty'], options: ['продажа от застройщика', '214фз', 'переуступка', 'прямая']},
+  {key: 'state', name: 'Статус дома', opt: ['realty'], options: [['unfinished', 'строится'], ['built', 'построен'], ['hand-over', 'сдан']]},
+  {key: 'sale_type', name: 'Тип продажи', opt: ['cian'], options: [['fz214', '214-ФЗ'], ['dupt', 'Уступка'], ['dzhsk', 'ЖСК'], ['free', 'Свободная'], ['pdkp', 'Предварительный ДКП'], ['investment', 'Инвестирование']]},
+  {key: 'house_type', name: 'Тип дома', opt: ['avito'], options: ['Монолитный', 'Кирпичный', 'Панельный', 'Блочный', 'Монолитно-кирпичный', 'Деревянный']},
+  {key: 'rights', name: 'Право собственности', opt: ['avito'], options: ['Застройщик', 'Посредник', 'Собственник']},
+  {key: 'decoration', name: 'Отделка, если на сайте нет', opt: ['cian', 'avito'], options: ['Чистовая', 'Предчистовая', 'Без отделки']},
+];
+const ID_OF = {direct_realty: 'yandex', realty: 'yandex', cian: 'cian', avito: 'avito'};
+const DIR_NAME = {yandex: 'Яндекс', cian: 'Циан', avito: 'Авито'};
+let autoKeys = new Set(), reveal = new Set();
+let found = null, missing = {}, values = {}, extra = {}, pick = {}, manual = {}, touched = new Set();
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+
+function buildPlatforms() {
+  extra = {};
+  $('platforms').replaceChildren(...PLATFORMS.map(p => {
+    const box = el('input', {type: 'checkbox', checked: !!p.on, id: 'p_' + p.id});
+    const sub = el('div', {className: 'sub', hidden: !p.on});
+    p.subs.forEach(s => {
+      const c = el('input', {type: 'checkbox', checked: !!s.on, className: 'fmt'});
+      c.dataset.fmt = s.fmt;
+      c.onchange = draw;
+      sub.append(el('label', {className: 'check'}, c, el('span', {}, s.name, el('span', {className: 'hint', textContent: s.hint}))));
+    });
+    sub.append(el('div', {id: 'pf_' + p.id}));
+    box.onchange = () => { sub.hidden = !box.checked; draw(); };
+    return el('div', {}, el('label', {className: 'check'}, box, el('strong', {textContent: p.name})), sub);
+  }));
+}
+
+function outputs() {
+  return [...document.querySelectorAll('.fmt')].filter(c => c.checked && !c.closest('.sub').hidden).map(c => c.dataset.fmt);
+}
+
+function fieldInput(f) {
+  let input;
+  if (f.options) {
+    input = el('select', {});
+    f.options.forEach(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; input.add(new Option(t, v)); });
+    if (values[f.key]) input.value = values[f.key]; else values[f.key] = input.value;
+  } else input = el('input', {value: values[f.key] || ''});
+  input.dataset.key = f.key;
+  input.style.width = '100%';
+  input.oninput = () => {
+    values[f.key] = input.value;
+    touched.add(f.key);
+    document.querySelectorAll(`[data-key="${f.key}"]`).forEach(x => { if (x !== input) x.value = input.value; });
+  };
+  if (f.key === 'city') input.onchange = loadMatches;
+  return input;
+}
+
+function complexBox(dir) {
+  const data = (found && found[dir]) || {items: []};
+  const sel = el('select', {style: 'width:100%'});
+  if (!found) return el('p', {className: 'muted', textContent: `Ищу ЖК в справочнике: ${DIR_NAME[dir]}…`});
+  if (!data.chosen && data.items.length) sel.add(new Option('— выбери ЖК: есть похожие —', ''));
+  data.items.forEach(i => sel.add(new Option(`${i.name} · ${i.address} · ID ${i.id}`, i.id)));
+  sel.add(new Option('Указать ID вручную', 'manual'));
+  sel.value = pick[dir] ?? (data.chosen || (data.items.length ? '' : 'manual'));
+  pick[dir] = sel.value;
+  const hand = el('input', {placeholder: 'ID ЖК', value: manual[dir] || '', hidden: sel.value !== 'manual', style: 'width:100%;margin-top:6px'});
+  hand.oninput = () => { manual[dir] = hand.value; };
+  sel.onchange = () => { pick[dir] = sel.value; applyPick(dir); draw(); };
+  return el('div', {}, el('label', {textContent: `ЖК в справочнике ${DIR_NAME[dir]} (корпуса определяются сами)`}), sel, hand);
+}
+
+function draw() {
+  const out = outputs();
+  PLATFORMS.forEach(p => {
+    const box = $('pf_' + p.id);
+    const fmts = p.subs.map(s => s.fmt).filter(f => out.includes(f));
+    const has = list => (list || []).some(x => fmts.includes(x));
+    const all = FIELDS.filter(f => has(f.need));
+    // Найденное автоматически не показываем: на виду телефон (подменный) и то, что не заполнилось
+    const quiet = all.filter(f => f.key !== 'phone' && autoKeys.has(f.key) && values[f.key] && !reveal.has(f.key));
+    const need = all.filter(f => !quiet.includes(f));
+    const added = FIELDS.filter(f => !need.includes(f) && has(f.opt) && (extra[p.id] || new Set()).has(f.key));
+    const free = FIELDS.filter(f => !need.includes(f) && !added.includes(f) && has(f.opt));
+    const grid = el('div', {className: 'grid'});
+    need.forEach(f => grid.append(el('div', {}, el('label', {textContent: f.name}), fieldInput(f))));
+    added.forEach(f => {
+      const x = el('button', {type: 'button', className: 'link', textContent: 'убрать'});
+      x.onclick = () => { extra[p.id].delete(f.key); delete values[f.key]; draw(); };
+      grid.append(el('div', {}, el('label', {}, f.name + ' ', x), fieldInput(f)));
+    });
+    const kids = [];
+    const summary = quiet.length ? el('p', {className: 'muted', style: 'margin:8px 0 0'}, 'Определилось само: ' + quiet.map(f => values[f.key]).join(' · ') + ' ') : null;
+    if (summary) {
+      const edit = el('button', {type: 'button', className: 'link', textContent: 'изменить', style: 'color:var(--accent)'});
+      edit.onclick = () => { quiet.forEach(f => reveal.add(f.key)); draw(); };
+      summary.append(edit);
+    }
+    [...new Set(fmts.map(f => ID_OF[f]).filter(Boolean))].forEach(d => kids.push(complexBox(d)));
+    if (summary) kids.push(summary);
+    kids.push(grid);
+    if (free.length) {
+      const add = el('select', {className: 'add'});
+      add.add(new Option('+ добавить поле', ''));
+      free.forEach(f => add.add(new Option(f.name, f.key)));
+      add.onchange = () => { (extra[p.id] = extra[p.id] || new Set()).add(add.value); draw(); };
+      kids.push(add);
+    }
+    box.replaceChildren(...kids);
+  });
+}
+
+function applyPick(dir) {
+  const item = ((found && found[dir] && found[dir].items) || []).find(i => i.id === pick[dir]);
+  if (!item) return;
+  Object.entries(item.fill || {}).forEach(([k, v]) => autofill(k, v));
+  // Застройщик есть только у Авито: берём запись того же города
+  const twin = ((found.avito && found.avito.items) || []).find(i => i.fill && i.fill.city === item.fill.city);
+  if (twin) autofill('org', twin.fill.org);
+}
+
+function autofill(key, value) {
+  if (value && !touched.has(key)) { values[key] = value; autoKeys.add(key); }
+}
+
+async function loadMatches() {
+  if (!draft) return;
+  found = null; pick = {}; draw();
+  try {
+    const {job} = await api('api/match', {draft, name: $('name').value, city: touched.has('city') ? values.city || '' : ''});
+    found = await wait(job);
+    $('progress').hidden = true;
+    const auto = found.fill || {};
+    Object.entries(auto).forEach(([k, v]) => autofill(k, v));
+    draw();
+  } catch (err) { fail(err); }
+}
+
+function params() {
+  const r = {};
+  Object.entries(values).forEach(([k, v]) => { if (v) r[k] = v; });
+  return r;
+}
+
+function collectIds() {
+  const ids = {};
+  new Set(outputs().map(x => ID_OF[x]).filter(Boolean)).forEach(dir => {
+    const value = pick[dir];
+    if (value === 'manual') { ids[dir] = {complex: (manual[dir] || '').trim(), houses: {}}; return; }
+    const item = ((found && found[dir] && found[dir].items) || []).find(i => i.id === value);
+    ids[dir] = item ? {complex: item.id, houses: item.auto, default_house: item.default_house} : {complex: '', houses: {}};
+  });
+  return ids;
+}
+
+$('name').addEventListener('change', loadMatches);
+$('group').addEventListener('change', () => {
+  const label = groups && groups.labels && groups.labels[$('group').value];
+  if (label) { $('name').value = label; loadMatches(); }
+});
+
+$('make').addEventListener('click', async () => {
+  busy('Собираю фиды');
+  try {
+    const value = groups && $('group').value;
+    const {job} = await api('api/create', {draft, name: $('name').value, group: value ? {field: groups.field, value} : null,
+      outputs: outputs(), csv: $('csv').checked, params: params(), ids: collectIds()});
+    await wait(job);
+    busy('');
+    $('preview').hidden = true;
+    $('url').value = '';
+    loadFeeds();
+  } catch (err) { fail(err); }
+});
+
+function feedCard(f) {
+  const c = document.createElement('div'); c.className = 'card feed';
+  const h = document.createElement('h3'); h.textContent = f.name; c.append(h);
+  const s = f.status, info = document.createElement('p');
+  info.className = 'muted';
+  info.style.margin = '4px 0 8px';
+  info.textContent = `${s.count ?? 0} квартир · обновлён ${s.ok || '—'}` + (s.images_failed ? ` · без картинки: ${s.images_failed}` : '');
+  c.append(info);
+  f.files.forEach(x => {
+    const row = el('div', {className: 'file'}, el('strong', {textContent: x.label}), ' ', el('span', {className: 'muted', textContent: `${x.count ?? ''} шт.`}));
+    if (x.check) row.append(el('div', {className: x.check.ok ? 'ok' : 'bad', textContent: (x.check.ok ? '✓ ' : '✗ ') + x.check.text}));
+    row.append(el('div', {}, el('code', {textContent: x.url})));
+    const acts = el('div', {className: 'row'});
+    const cp = el('button', {className: 'ghost', textContent: 'Скопировать'});
+    cp.onclick = async () => { await navigator.clipboard.writeText(x.url); cp.textContent = 'Скопировано'; setTimeout(() => cp.textContent = 'Скопировать', 1500); };
+    acts.append(cp);
+    if (x.fmt === 'cian') acts.append(el('a', {className: 'btn ghost', href: 'https://www.cian.ru/nd/validator/', target: '_blank', rel: 'noopener noreferrer', textContent: 'Валидатор Циана'}));
+    if (x.fmt === 'avito') acts.append(el('a', {className: 'btn ghost', href: 'https://www.avito.ru/autoload/documentation/templates/67066', target: '_blank', rel: 'noopener noreferrer', textContent: 'Правила Авито'}));
+    row.append(acts); c.append(row);
+  });
+  if (s.error) {
+    const n = document.createElement('div'); n.className = 'note err'; n.textContent = s.error; c.append(n);
+  }
+  const row = document.createElement('div'); row.className = 'row';
+  const up = document.createElement('button'); up.className = 'ghost'; up.textContent = 'Обновить сейчас';
+  up.onclick = async () => {
+    up.disabled = true; up.textContent = 'Обновляю…';
+    try { const {job} = await api(`api/feeds/${f.slug}/refresh`, {}); await wait(job); }
+    catch (err) { fail(err); }
+    busy(''); loadFeeds();
+  };
+  const del = document.createElement('button'); del.className = 'danger'; del.textContent = 'Удалить';
+  del.onclick = async () => {
+    if (!confirm(`Удалить фид «${f.name}»? Ссылка перестанет работать.`)) return;
+    await api(`api/feeds/${f.slug}/delete`, {}); loadFeeds();
+  };
+  row.append(up, del); c.append(row);
+  return c;
+}
+
+async function loadFeeds() {
+  try {
+    const list = await api('api/feeds');
+    if (list.length) $('feeds').replaceChildren(...list.map(feedCard));
+    else { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Пока пусто.'; $('feeds').replaceChildren(p); }
+  } catch (err) { fail(err); }
+}
+loadFeeds();
+</script>
+</body>
+</html>
