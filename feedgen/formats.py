@@ -116,6 +116,15 @@ def floors_of(lot, params):
     return int_of(lot.get('floors_total')) or int_of(params.get('floors')) or lot.get('floors_est')
 
 
+def state_of(quarter, year, default):
+    """Яндекс требует «сдан», если срок сдачи уже прошёл, иначе фид получит ошибку."""
+    if year and default == 'unfinished':
+        now = datetime.now(MSK)
+        if (int(year), int(quarter or 4)) < (now.year, (now.month - 1) // 3 + 1):
+            return 'hand-over'
+    return default
+
+
 # ─── Семейство YRL ───────────────────────────────────────────────────────────
 
 def yrl_offer(spec, lot, pic, mode):
@@ -178,7 +187,7 @@ def yrl_offer(spec, lot, pic, mode):
         if q:
             r.append(tag('ready-quarter', q))
     if mode == 'realty':
-        r.append(tag('building-state', p['state']))
+        r.append(tag('building-state', state_of(q, year, p['state'])))
     if mode != 'direct_yrl':
         r.append(tag('yandex-building-id', complex_id(spec, 'yandex')))
         r.append(tag('yandex-house-id', house_id(spec, 'yandex', lot)))
