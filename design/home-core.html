@@ -2,89 +2,95 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400;700&family=Manrope:wght@400;500;700&display=swap">
 <style>
-/* Лейаут: одна живая сцена на весь экран. Облако частиц принимает форму выбранного сервиса. Осознанно один тёмный мир. */
+/* Лейаут: первый экран — текст и радар, на котором сервисы светятся, когда их задевает луч. Ниже список сервисов. Осознанно один тёмный мир. */
 :root{--bg:#07090f;--ink:#f1f3f8;--muted:#98a0b3;--line:rgba(255,255,255,.12);--accent:#ff5c35;--display:"Unbounded",system-ui,sans-serif;--body:"Manrope",system-ui,sans-serif;color-scheme:dark}
 *{box-sizing:border-box}
-html,body{min-height:100%}
-body{background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--body);overflow-x:hidden}
-#scene{position:fixed;inset:0;width:100%;height:100%;display:block}
-.ui{position:relative;min-height:100dvh;display:grid;grid-template-rows:auto 1fr auto;padding-block:0 24px;padding-left:max(32px,env(safe-area-inset-left,0px));padding-right:max(32px,env(safe-area-inset-right,0px));pointer-events:none}
-.ui a,.ui button{pointer-events:auto}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--body);overflow-x:hidden}
+.wrap{padding-left:max(32px,env(safe-area-inset-left,0px));padding-right:max(32px,env(safe-area-inset-right,0px))}
 nav{display:flex;justify-content:space-between;align-items:center;height:72px}
 .logo{font:700 15px/1 var(--display);letter-spacing:.01em}
-.enter{color:var(--ink);text-decoration:none;font-weight:700;border:1px solid var(--line);padding:10px 22px;border-radius:6px;backdrop-filter:blur(8px);transition:border-color .2s,background .2s}
+.enter{color:var(--ink);text-decoration:none;font-weight:700;border:1px solid var(--line);padding:10px 22px;border-radius:6px;transition:border-color .2s,background .2s}
 .enter:hover{border-color:var(--accent);background:rgba(255,92,53,.12)}
-.mid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr) minmax(280px,.8fr);gap:24px;align-items:center}
-h1{font:700 clamp(32px,4.1vw,60px)/1.08 var(--display);letter-spacing:-.025em;margin:0 0 18px;text-wrap:balance}
-.lead{color:var(--muted);font-size:18px;margin:0;max-width:34ch}
-.tools{grid-column:3;display:flex;flex-direction:column}
-.tools button{all:unset;cursor:pointer;display:flex;justify-content:space-between;gap:12px;align-items:baseline;padding:11px 0;color:var(--muted);font-weight:500;font-size:17px;transition:color .2s,transform .25s cubic-bezier(.16,1,.3,1)}
-.tools button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.tools button[aria-pressed="true"]{color:var(--ink);transform:translateX(-10px)}
-.tools small{font-size:12px;color:var(--muted);white-space:nowrap}
-.tools .live{color:var(--accent)}
-.foot{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap;min-height:96px}
-#name{font:700 clamp(20px,2.2vw,30px)/1.2 var(--display);margin:0 0 6px}
-#desc{margin:0;color:var(--muted);max-width:52ch}
-.go{display:inline-block;background:var(--accent);color:#1b0802;font-weight:700;padding:13px 26px;border-radius:6px;text-decoration:none;white-space:nowrap;transition:transform .15s}
+.hero{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:32px;align-items:center;min-height:calc(100dvh - 72px);padding-bottom:40px}
+h1{font:700 clamp(32px,4vw,60px)/1.08 var(--display);letter-spacing:-.025em;margin:0 0 18px;text-wrap:balance}
+.lead{color:var(--muted);font-size:18px;margin:0 0 28px;max-width:36ch}
+.go{display:inline-block;background:var(--accent);color:#1b0802;font-weight:700;padding:13px 26px;border-radius:6px;text-decoration:none;white-space:nowrap}
 .go:active{transform:translateY(1px)}
-@media (max-width:980px){.ui{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}.mid{grid-template-columns:minmax(0,1fr);padding-top:16px}.tools{grid-column:1;margin-top:38vh}#scene{height:70vh;position:absolute}}
+.radar{position:relative;width:min(100%,82dvh);aspect-ratio:1;justify-self:end}
+.radar canvas{position:absolute;inset:0;width:100%;height:100%}
+.blip{position:absolute;transform:translate(14px,-50%);font-size:13px;font-weight:700;white-space:nowrap;color:var(--ink);text-decoration:none;opacity:.35;transition:color .2s;pointer-events:auto}
+.blip.on{color:var(--accent)}
+.list{padding-block:40px 120px;border-top:1px solid var(--line)}
+.list h2{font:700 clamp(22px,2.4vw,32px)/1.2 var(--display);margin:0 0 28px}
+.rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:0 40px}
+.row{display:grid;grid-template-columns:1fr auto;gap:4px 16px;padding:18px 0;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.row b{font-size:18px}
+.row small{font-size:12px;color:var(--muted);align-self:center}
+.row small.live{color:var(--accent)}
+.row span{grid-column:1/-1;color:var(--muted)}
+.row:hover b,.row:focus-visible b{color:var(--accent)}
+.row:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+@media (max-width:980px){.wrap{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}.hero{grid-template-columns:minmax(0,1fr);min-height:0;padding-top:16px}.radar{justify-self:center;width:100%}.blip{font-size:11px}}
 </style>
-<canvas id="scene" aria-hidden="true"></canvas>
-<div class="ui">
-  <nav><span class="logo">Feed Platform</span><a class="enter" href="#name">Войти</a></nav>
-  <div class="mid">
-    <div><h1>Рутина маркетолога, собранная в один пульт</h1><p class="lead">Фиды, семантика, конкуренты, звонки и заявки. Выбери сервис и посмотри, как он устроен.</p></div>
-    <div></div>
-    <div class="tools" id="tools"></div>
-  </div>
-  <div class="foot"><div><p id="name"></p><p id="desc"></p></div><a class="go" id="go" href="#name">Открыть</a></div>
+<div class="wrap">
+  <nav><span class="logo">Feed Platform</span><a class="enter" href="#services">Войти</a></nav>
+  <section class="hero">
+    <div><h1>Рутина маркетолога, собранная в один пульт</h1><p class="lead">Фиды, семантика, конкуренты, звонки и заявки. Каждая точка на радаре — отдельный сервис.</p><a class="go" href="#services">Все сервисы</a></div>
+    <div class="radar" id="radar"><canvas id="scene" aria-hidden="true"></canvas></div>
+  </section>
+  <section class="list" id="services"><h2>Сервисы</h2><div class="rows" id="rows"></div></section>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
+// a — угол в градусах, r — расстояние от центра (1 = край радара)
 const T=[
- {n:'Генератор фидов',d:'Ссылка на сайт превращается в фиды для Директа и площадок.',s:'rows',live:1},
- {n:'Карта проектов',d:'Проекты конкурентов на карте, данные обновляются сами.',s:'map',live:1},
- {n:'Конкурентный анализ',d:'Кто и как рекламируется рядом с вами.',s:'radar'},
- {n:'Транскрибация звонков',d:'Записи звонков становятся текстом для разбора.',s:'wave'},
- {n:'Разбор заявок',d:'Какие заявки целевые и откуда они приходят.',s:'funnel'},
- {n:'Сбор семантики',d:'Запросы из Вордстата, собранные и очищенные.',s:'helix'},
- {n:'Скрины выдачи',d:'Что показывает поиск в нужном городе и в нужный час.',s:'cards'},
- {n:'Медиаплан',d:'Бюджет и прогноз по кампаниям за пару минут.',s:'bars'},
+ {n:'Генератор фидов',d:'Ссылка на сайт превращается в фиды для Директа и площадок.',live:1,a:62,r:.55},
+ {n:'Карта проектов',d:'Проекты конкурентов на карте, данные обновляются сами.',live:1,a:150,r:.72},
+ {n:'Конкурентный анализ',d:'Кто и как рекламируется рядом с вами.',a:205,r:.38},
+ {n:'Транскрибация звонков',d:'Записи звонков становятся текстом для разбора.',a:255,r:.8},
+ {n:'Разбор заявок',d:'Какие заявки целевые и откуда они приходят.',a:310,r:.5},
+ {n:'Сбор семантики',d:'Запросы из Вордстата, собранные и очищенные.',a:12,r:.82},
+ {n:'Скрины выдачи',d:'Что показывает поиск в нужном городе и в нужный час.',a:105,r:.3},
+ {n:'Медиаплан',d:'Бюджет и прогноз по кампаниям за пару минут.',a:340,r:.25},
 ];
-const N=innerWidth<700?5000:11000,rnd=(a=1)=>(Math.random()*2-1)*a;
-const S={
- orb(i){const y=1-2*i/N,r=Math.sqrt(1-y*y),t=i*2.39996;return[r*Math.cos(t)*2.1,y*2.1,r*Math.sin(t)*2.1]},
- rows(i){const row=i%15,w=[3,2.2,2.7,1.6,2.9,2.1,3,1.4,2.5,2.8,1.9,3,2.3,1.7,2.6][row];return[-1.6+Math.random()*w,1.9-row*.27,rnd(.06)+(row%3)*.14]},
- map(i){const x=rnd(2.7),z=rnd(2.7),h=Math.exp(-((x-1)**2+(z+.7)**2)*2)*1.5+Math.exp(-((x+1.2)**2+(z-.9)**2)*3)*1.1+Math.sin(x*3)*Math.cos(z*3)*.08;return[x,h-.8,z]},
- radar(i){const ring=1+i%5,a=Math.random()*6.283;if(i%7==0){const r=Math.random()*2.5;return[Math.cos(.8)*r,rnd(.03),Math.sin(.8)*r]}return[Math.cos(a)*ring*.5,rnd(.03),Math.sin(a)*ring*.5]},
- wave(i){const x=rnd(3),l=i%5,e=Math.exp(-x*x*.35);return[x,Math.sin(x*6+l*.7)*e*(1.3-l*.2)+rnd(.02),l*.12-.25]},
- funnel(i){const y=Math.random(),r=.18+y*y*2.1,a=Math.random()*6.283;return[Math.cos(a)*r,y*3.6-1.8,Math.sin(a)*r]},
- helix(i){const y=i/N,a=y*25+(i%2)*3.14;return[Math.cos(a)*1.25+rnd(.05),y*4.4-2.2,Math.sin(a)*1.25+rnd(.05)]},
- cards(i){const c=i%5;return[rnd(1.5)+c*.2-.4,rnd(1)+c*.22-.4,c*.5-1+rnd(.01)]},
- bars(i){const b=i%9,h=[.8,1.4,1.1,2,1.6,2.7,2.2,3.2,3.7][b];return[b*.5-2+rnd(.14),Math.random()*h-1.8,rnd(.14)]},
-};
-function shape(k){const a=new Float32Array(N*3);for(let i=0;i<N;i++){const p=S[k](i);a[i*3]=p[0];a[i*3+1]=p[1];a[i*3+2]=p[2]}return a}
-const cache={},get=k=>cache[k]||(cache[k]=shape(k));
-const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const R=Math.random,TAU=Math.PI*2,still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const small=innerWidth<700,box=document.getElementById('radar');
 const r=new THREE.WebGLRenderer({canvas:document.getElementById('scene'),antialias:true,alpha:true});
 r.setPixelRatio(Math.min(devicePixelRatio,2));
-const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(42,1,.1,50);cam.position.z=8;
-const pos=get('orb').slice(),g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));
-const col=new Float32Array(N*3),hot=new THREE.Color('#ff5c35'),cold=new THREE.Color('#aeb8d4');
-for(let i=0;i<N;i++){const c=Math.random()>.86?hot:cold;col[i*3]=c.r;col[i*3+1]=c.g;col[i*3+2]=c.b}
-g.setAttribute('color',new THREE.BufferAttribute(col,3));
-const pts=new THREE.Points(g,new THREE.PointsMaterial({size:.022,vertexColors:true,transparent:true,opacity:.9,depthWrite:false,blending:THREE.AdditiveBlending}));sc.add(pts);
-let target=get('orb'),mx=0,my=0;
-function size(){const c=r.domElement,w=c.clientWidth,h=c.clientHeight;r.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();pts.position.x=w>980?.25:0;pts.position.y=w>980?.1:.3}
+const sc=new THREE.Scene(),V=1.12,cam=new THREE.OrthographicCamera(-V,V,V,-V,.1,10);cam.position.z=5;
+const hot=new THREE.Color('#ff5c35'),cold=new THREE.Color('#aeb8d4');
+function cloud(n,fill){const p=new Float32Array(n*3),c=new Float32Array(n*3);for(let i=0;i<n;i++)fill(i,p,c);const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(p,3));g.setAttribute('color',new THREE.BufferAttribute(c,3));
+ const o=new THREE.Points(g,new THREE.PointsMaterial({size:small?2:2.6,sizeAttenuation:false,vertexColors:true,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));sc.add(o);return o}
+const put=(p,c,i,x,y,col,k)=>{p[i*3]=x;p[i*3+1]=y;c[i*3]=col.r*k;c[i*3+1]=col.g*k;c[i*3+2]=col.b*k};
+// фон: кольца, перекрестье и шкала по краю
+cloud(small?5000:9000,(i,p,c)=>{const k=i%10;
+ if(k<7){const ring=1+i%4,a=R()*TAU,rr=ring*.25+(R()-.5)*.006;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,cold,ring==4?.7:.4)}
+ else if(k<9){const t=(R()*2-1),v=i%2;put(p,c,i,v?t:0,v?0:t,cold,.22)}
+ else{const tick=Math.floor(R()*72),a=tick/72*TAU,rr=1+R()*(tick%6?.025:.06);put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,cold,.5)}});
+// луч: ведущая кромка яркая, хвост гаснет
+const SW=1.1,sweep=cloud(small?4000:7000,(i,p,c)=>{const off=R()**2*SW,rr=Math.sqrt(R()),a=off;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,hot,Math.pow(1-off/SW,1.6)*.9)});
+// точки сервисов: ядро и расходящийся круг-отклик
+const BN=small?160:260,blips=T.map(t=>{const a=t.a*Math.PI/180;t.x=Math.cos(a)*t.r;t.y=Math.sin(a)*t.r;t.ang=a;t.glow=0;
+ const o=cloud(BN,(i,p,c)=>{put(p,c,i,0,0,hot,1)});o.position.set(t.x,t.y,0);t.o=o;t.seed=Array.from({length:BN},()=>[R()*TAU,R()]);return o});
+// подписи и список
+const rows=document.getElementById('rows');
+T.forEach((t,i)=>{
+ const l=document.createElement(t.live?'a':'span');l.className='blip';l.textContent=t.n;if(t.live)l.href='#services';
+ l.style.left=(t.x+V)/(2*V)*100+'%';l.style.top=(V-t.y)/(2*V)*100+'%';box.append(l);t.l=l;
+ const row=document.createElement('a');row.className='row';row.href='#services';row.innerHTML='<b></b><small></small><span></span>';
+ row.children[0].textContent=t.n;row.children[1].textContent=t.live?'работает':'скоро';if(t.live)row.children[1].className='live';row.children[2].textContent=t.d;
+ const on=()=>t.hold=1,off=()=>t.hold=0;row.onmouseenter=on;row.onfocus=on;row.onmouseleave=off;row.onblur=off;l.onmouseenter=on;l.onmouseleave=off;rows.append(row)});
+function size(){const w=box.clientWidth;r.setSize(w,w,false)}
 addEventListener('resize',size);size();
-addEventListener('pointermove',e=>{mx=e.clientX/innerWidth-.5;my=e.clientY/innerHeight-.5});
-const box=document.getElementById('tools');
-const btns=T.map((t,i)=>{const b=document.createElement('button');b.innerHTML=`<span></span><small></small>`;b.firstChild.textContent=t.n;b.lastChild.textContent=t.live?'работает':'скоро';if(t.live)b.lastChild.className='live';
- const f=()=>pick(i);b.onmouseenter=f;b.onfocus=f;b.onclick=f;box.append(b);return b});
-function pick(i){const t=T[i];btns.forEach((b,k)=>b.setAttribute('aria-pressed',k===i));document.getElementById('name').textContent=t.n;document.getElementById('desc').textContent=t.d;document.getElementById('go').hidden=!t.live;target=get(t.s);if(still){pos.set(target);g.attributes.position.needsUpdate=true;r.render(sc,cam)}}
-pick(0);
-function tick(ts){const t=ts/1000;for(let i=0;i<N*3;i++){pos[i]+=(target[i]-pos[i])*(.035+(i%11)*.004)}g.attributes.position.needsUpdate=true;
- pts.rotation.y+=((mx*.9+Math.sin(t*.25)*.35)-pts.rotation.y)*.05;pts.rotation.x+=((my*.5+.12)-pts.rotation.x)*.05;r.render(sc,cam);requestAnimationFrame(tick)}
-if(still){pos.set(target);r.render(sc,cam)}else requestAnimationFrame(tick);
+function draw(lead){
+ sweep.rotation.z=lead;
+ T.forEach(t=>{let d=((t.ang-lead)%TAU+TAU)%TAU;if(d>TAU-.06||d<.02)t.glow=1;t.glow=Math.max(t.glow*.988,t.hold?1:0,still?.7:0);
+  const g=t.glow,p=t.o.geometry.attributes.position,c=t.o.geometry.attributes.color,ring=.03+(1-g)*.09;
+  for(let i=0;i<BN;i++){const[a,q]=t.seed[i],core=i<BN*.45,rr=core?Math.sqrt(q)*.026:ring+(q-.5)*.008,k=core?.3+.7*g:g*g*.8;
+   p.array[i*3]=Math.cos(a)*rr;p.array[i*3+1]=Math.sin(a)*rr;c.array[i*3]=hot.r*k;c.array[i*3+1]=hot.g*k;c.array[i*3+2]=hot.b*k}
+  p.needsUpdate=c.needsUpdate=true;t.l.style.opacity=.35+.65*g;t.l.classList.toggle('on',g>.5)});
+ r.render(sc,cam)}
+// луч идёт по часовой, как на настоящем радаре: полный круг за 6 секунд
+function tick(ts){draw(-(ts/1000)*TAU/6%TAU);requestAnimationFrame(tick)}
+if(still)draw(.6);else requestAnimationFrame(tick);
 </script>
