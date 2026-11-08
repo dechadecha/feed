@@ -18,8 +18,8 @@ h1{font:700 clamp(32px,4vw,60px)/1.08 var(--display);letter-spacing:-.025em;marg
 .go:active{transform:translateY(1px)}
 .radar{position:relative;width:min(100%,78dvh);aspect-ratio:1;justify-self:center}
 .radar canvas{position:absolute;inset:0;width:100%;height:100%}
-.blip{position:absolute;transform:translate(14px,-50%);font-size:13px;font-weight:700;white-space:nowrap;color:var(--ink);text-decoration:none;opacity:.35;transition:color .2s;pointer-events:auto}
-.blip.on{color:var(--accent)}
+.blip{position:absolute;transform:translate(12px,-50%);padding:3px 8px;border-radius:4px;background:rgba(7,9,15,.82);font-size:13px;font-weight:700;white-space:nowrap;color:var(--ink);text-decoration:none;opacity:.35;transition:color .2s;pointer-events:auto}
+.blip.on{color:#fff;box-shadow:inset 2px 0 0 var(--accent)}
 .list{padding-block:40px 120px;border-top:1px solid var(--line)}
 .list h2{font:700 clamp(22px,2.4vw,32px)/1.2 var(--display);margin:0 0 28px}
 .rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:0 40px}
@@ -69,7 +69,7 @@ cloud(small?5000:9000,(i,p,c)=>{const k=i%10;
  else{const tick=Math.floor(R()*72),a=tick/72*TAU,rr=1+R()*(tick%6?.025:.06);put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,cold,.5)}});
 // луч как на ЭЛТ: не картинка, а люминофор. Луч поджигает зёрна, каждое гаснет со своей скоростью
 const FN=small?14000:30000,fang=new Float32Array(FN),fI=new Float32Array(FN),fk=new Float32Array(FN);
-const field=cloud(FN,(i,p,c)=>{const a=R()*TAU,rr=Math.sqrt(R())*1.0;fang[i]=a;fk[i]=.982+R()*.013;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,hot,0)});
+const field=cloud(FN,(i,p,c)=>{const a=R()*TAU,rr=Math.sqrt(R())*1.0;fang[i]=a;fk[i]=.966+R()*.02;put(p,c,i,Math.cos(a)*rr,Math.sin(a)*rr,hot,0)});
 // кромка луча: яркая искрящая линия
 const EN=small?500:900,edge=cloud(EN,(i,p,c)=>{const rr=R();put(p,c,i,rr,(R()-.5)*.012,hot,1)});
 let prev=null;const fpow=new Float32Array(FN);
@@ -98,7 +98,7 @@ function draw(lead,dt=1){
  field.geometry.attributes.color.needsUpdate=true;
  const ec=edge.geometry.attributes.color.array;for(let i=0;i<EN;i++){const k=.5+R()*.8;ec[i*3]=1*k;ec[i*3+1]=.55*k;ec[i*3+2]=.35*k}edge.geometry.attributes.color.needsUpdate=true;
  T.forEach(t=>{let d=((t.ang-lead)%TAU+TAU)%TAU;if(d>TAU-.06||d<.02)t.glow=1;t.glow=Math.max(t.glow*.988,t.hold?1:0,still?.7:0);
-  const g=t.glow,p=t.o.geometry.attributes.position,c=t.o.geometry.attributes.color,ring=.03+(1-g)*.09;
+  const g=t.glow,p=t.o.geometry.attributes.position,c=t.o.geometry.attributes.color,ring=.035+(1-g)*.17;
   for(let i=0;i<BN;i++){const[a,q]=t.seed[i],core=i<BN*.45,rr=core?Math.sqrt(q)*.026:ring+(q-.5)*.008,k=core?.3+.7*g:g*g*.8;
    p.array[i*3]=Math.cos(a)*rr;p.array[i*3+1]=Math.sin(a)*rr;c.array[i*3]=hot.r*k;c.array[i*3+1]=hot.g*k;c.array[i*3+2]=hot.b*k}
   p.needsUpdate=c.needsUpdate=true;t.l.style.opacity=.35+.65*g;t.l.classList.toggle('on',g>.5)});
