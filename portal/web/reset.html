@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Новый пароль · Feed Platform</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+body{min-height:100dvh;display:grid;grid-template-rows:auto 1fr}
+nav{display:flex;justify-content:space-between;align-items:center;height:72px;padding:0 max(16px,4vw)}
+.logo{font:700 15px/1 var(--display);text-decoration:none}
+main{display:grid;place-items:center;padding:24px 16px 80px}
+.card{width:100%;max-width:400px;padding:32px;box-shadow:var(--shadow)}
+h1{font-size:24px;margin:0 0 6px}
+p.muted{margin:0 0 22px;font-size:15px}
+label{display:block;font-size:14px;font-weight:600;margin:14px 0 6px}
+input{width:100%}
+.btn{width:100%;margin-top:22px}
+.note{margin-top:16px}
+</style>
+</head>
+<body>
+<nav><a class="logo" href="/">Feed Platform</a><button class="theme-toggle"></button></nav>
+<main>
+  <form class="card" id="form">
+    <h1>Новый пароль</h1><p class="muted">Минимум 8 символов. После этого войди с новым паролем.</p>
+    <label for="p1">Пароль</label><input id="p1" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="p2">Ещё раз</label><input id="p2" type="password" autocomplete="new-password" minlength="8" required>
+    <button class="btn">Сохранить</button>
+    <div class="note" id="msg" role="status" hidden></div>
+  </form>
+</main>
+<script>
+const $=id=>document.getElementById(id),token=new URLSearchParams(location.search).get('t')||'';
+history.replaceState(null,'',location.pathname); // токен не остаётся в истории браузера
+$('form').onsubmit=async e=>{e.preventDefault();const m=$('msg'),b=e.submitter;
+ if($('p1').value!==$('p2').value){m.className='note err';m.textContent='Пароли не совпадают';m.hidden=false;return}
+ b.disabled=true;
+ const r=await fetch('/api/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,password:$('p1').value})});
+ const j=await r.json().catch(()=>({}));
+ if(r.ok){m.className='note ok';m.innerHTML='Пароль сохранён. <a href="/login">Войти</a>';$('p1').disabled=$('p2').disabled=true}
+ else{m.className='note err';m.textContent=j.error||'Не получилось';b.disabled=false}
+ m.hidden=false};
+</script>
+</body>
+</html>

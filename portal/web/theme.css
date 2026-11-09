@@ -1,0 +1,68 @@
+/* Общий стиль Feed Platform: портал, кабинет и инструменты.
+   Тема: data-theme на <html> ставит theme.js (выбор человека или системная). */
+@import url("https://fonts.googleapis.com/css2?family=Unbounded:wght@400;700&family=Manrope:wght@400;500;600;700&display=swap");
+:root{
+  --display:"Unbounded",system-ui,sans-serif;--body:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --radius:10px;--radius-s:6px;
+  --bg:#f4f5f8;--surface:#ffffff;--surface-2:#eceef3;--ink:#10131b;--muted:#5d6578;--line:rgba(16,19,27,.11);
+  --accent:#e2451b;--accent-ink:#ffffff;--accent-soft:rgba(226,69,27,.1);
+  --ok:#14804a;--ok-soft:rgba(20,128,74,.1);--err:#c0322b;--err-soft:rgba(192,50,43,.09);--warn:#8a5a00;--warn-soft:rgba(214,150,20,.14);
+  --shadow:0 1px 2px rgba(16,19,27,.06),0 8px 24px rgba(16,19,27,.06);
+  color-scheme:light;
+}
+:root[data-theme="dark"]{
+  --bg:#07090f;--surface:#0e1119;--surface-2:#161a26;--ink:#f1f3f8;--muted:#98a0b3;--line:rgba(255,255,255,.1);
+  --accent:#ff5c35;--accent-ink:#1b0802;--accent-soft:rgba(255,92,53,.14);
+  --ok:#3ecf8e;--ok-soft:rgba(62,207,142,.12);--err:#ff7a70;--err-soft:rgba(255,122,112,.12);--warn:#f5b84a;--warn-soft:rgba(245,184,74,.12);
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.35);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--body);-webkit-font-smoothing:antialiased}
+h1,h2,h3{font-family:var(--display);letter-spacing:-.02em;line-height:1.15}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+
+/* кнопки */
+.btn,button.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font:600 15px/1 var(--body);padding:12px 18px;border-radius:var(--radius-s);border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none;white-space:nowrap;transition:filter .15s,background .15s,border-color .15s}
+.btn:hover{filter:brightness(1.07)}
+.btn:active{transform:translateY(1px)}
+.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+.btn.ghost:hover{border-color:var(--accent);background:var(--accent-soft);filter:none}
+.btn.danger{background:transparent;color:var(--err);border-color:var(--line)}
+.btn.danger:hover{border-color:var(--err);background:var(--err-soft);filter:none}
+.btn.small{padding:8px 12px;font-size:14px}
+.btn:disabled{opacity:.45;cursor:default;filter:none;transform:none}
+
+/* поля */
+input[type=text],input[type=email],input[type=password],input[type=url],input[type=tel],input[type=number],input:not([type]),select,textarea{
+  font:inherit;font-size:15px;padding:11px 12px;border:1px solid var(--line);border-radius:var(--radius-s);background:var(--surface);color:var(--ink);min-width:0;transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+select{appearance:none;padding-right:34px;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+
+/* чекбоксы и радио: свои, без системных из девяностых */
+input[type=checkbox],input[type=radio]{appearance:none;flex:none;width:18px;height:18px;margin:0;border:1.5px solid var(--muted);border-radius:5px;background:var(--surface);display:inline-grid;place-content:center;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s;vertical-align:middle}
+input[type=radio]{border-radius:50%}
+input[type=checkbox]::before{content:"";width:10px;height:10px;transform:scale(0);transition:transform .12s ease-out;background:var(--accent-ink);clip-path:polygon(14% 44%,0 59%,40% 100%,100% 22%,86% 8%,40% 70%)}
+input[type=radio]::before{content:"";width:8px;height:8px;border-radius:50%;transform:scale(0);transition:transform .12s;background:var(--accent-ink)}
+input[type=checkbox]:checked,input[type=radio]:checked{background:var(--accent);border-color:var(--accent)}
+input[type=checkbox]:checked::before,input[type=radio]:checked::before{transform:scale(1)}
+input[type=checkbox]:hover,input[type=radio]:hover{border-color:var(--accent)}
+input[type=checkbox]:focus-visible,input[type=radio]:focus-visible{outline:none;box-shadow:0 0 0 3px var(--accent-soft)}
+input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.45;cursor:default}
+
+/* карточки и заметки */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px}
+.note{padding:10px 12px;border-radius:var(--radius-s);font-size:14px;background:var(--warn-soft);color:var(--warn)}
+.note.err{background:var(--err-soft);color:var(--err)}
+.note.ok{background:var(--ok-soft);color:var(--ok)}
+.muted{color:var(--muted)}
+
+/* переключатель темы */
+.theme-toggle{all:unset;cursor:pointer;width:36px;height:36px;display:grid;place-items:center;border-radius:var(--radius-s);border:1px solid var(--line);color:var(--ink)}
+.theme-toggle:hover{border-color:var(--accent)}
+.theme-toggle:focus-visible{outline:2px solid var(--accent)}
+.theme-toggle svg{width:18px;height:18px}
+:root[data-theme="dark"] .theme-toggle .sun,:root:not([data-theme="dark"]) .theme-toggle .moon{display:none}

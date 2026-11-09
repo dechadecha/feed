@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Feed Platform</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+/* Первый экран: текст и радар, сервисы вспыхивают, когда их задевает луч. Ниже список сервисов. */
+body{overflow-x:hidden}
+.wrap{max-width:1480px;margin-inline:auto;padding-left:max(clamp(32px,5vw,96px),env(safe-area-inset-left,0px));padding-right:max(clamp(32px,5vw,96px),env(safe-area-inset-right,0px))}
+nav{display:flex;justify-content:space-between;align-items:center;height:72px;gap:12px}
+.logo{font:700 15px/1 var(--display);letter-spacing:.01em}
+nav .side{display:flex;gap:10px;align-items:center}
+.hero{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:clamp(32px,4vw,80px);align-items:center;min-height:calc(100dvh - 72px);padding-bottom:40px}
+h1{font:700 clamp(32px,4vw,60px)/1.08 var(--display);letter-spacing:-.025em;margin:0 0 18px;text-wrap:balance}
+.lead{color:var(--muted);font-size:18px;margin:0 0 28px;max-width:36ch}
+.radar{position:relative;width:min(100%,78dvh);aspect-ratio:1;justify-self:center}
+.radar canvas{position:absolute;inset:0;width:100%;height:100%}
+.blip{position:absolute;transform:translate(12px,-50%);padding:3px 8px;border-radius:4px;background:color-mix(in srgb,var(--bg) 84%,transparent);font-size:13px;font-weight:700;white-space:nowrap;color:var(--ink);text-decoration:none;opacity:.7;transition:color .2s}
+.blip.on{box-shadow:inset 2px 0 0 var(--accent)}
+.list{padding-block:40px 120px;border-top:1px solid var(--line)}
+.list h2{font-size:clamp(22px,2.4vw,32px);margin:0 0 28px}
+.rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:0 40px}
+.row{display:grid;grid-template-columns:1fr auto;gap:4px 16px;padding:18px 0;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.row b{font-size:18px}
+.row small{font-size:12px;color:var(--accent);align-self:center}
+.row span{grid-column:1/-1;color:var(--muted)}
+.row:hover b,.row:focus-visible b{color:var(--accent)}
+.row:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+@media (max-width:980px){.wrap{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}.hero{grid-template-columns:minmax(0,1fr);min-height:0;padding-top:16px}.radar{width:100%}.blip{font-size:11px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav><span class="logo">Feed Platform</span><div class="side"><button class="theme-toggle"></button><a class="btn ghost" href="/app/">Войти</a></div></nav>
+  <section class="hero">
+    <div><h1>Рутина маркетолога, собранная в один пульт</h1><p class="lead">Фиды для площадок, карта проектов и конкурентный анализ. Каждая точка на радаре — отдельный сервис, новые появятся рядом.</p><a class="btn" href="/app/">Открыть кабинет</a></div>
+    <div class="radar" id="radar"><canvas id="scene" aria-hidden="true"></canvas></div>
+  </section>
+  <section class="list" id="services"><h2>Сервисы</h2><div class="rows" id="rows"></div></section>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// a — угол в градусах, r — расстояние от центра (1 = край радара)
+const T=[
+ {n:'Генератор фидов',d:'Ссылка на сайт превращается в фиды для Директа, Яндекс Недвижимости, Циана и Авито.',href:'/app/#feedgen',a:62,r:.55},
+ {n:'Карта проектов',d:'Проекты конкурентов на карте, данные обновляются сами.',href:'/app/#map',a:165,r:.7},
+ {n:'Конкурентный анализ',d:'Кто и как рекламируется рядом с вами: общая таблица команды.',href:'/app/#analysis',a:290,r:.62},
+];
+const R=Math.random,TAU=Math.PI*2,still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const small=innerWidth<700,box=document.getElementById('radar');
+const r=new THREE.WebGLRenderer({canvas:document.getElementById('scene'),antialias:true,alpha:true});
+r.setPixelRatio(Math.min(devicePixelRatio,2));
+const sc=new THREE.Scene(),V=1.12,cam=new THREE.OrthographicCamera(-V,V,V,-V,.1,10);cam.position.z=5;
+// Тёмная тема: точки светятся (сложение цветов). Светлая: краска на бумаге, «погасшая» точка = цвет фона.
+const C={};let light=false;
+function palette(){light=smTheme.get()!=='dark';const css=getComputedStyle(document.documentElement);
+ C.hot=new THREE.Color(light?'#e2451b':'#ff5c35');C.cold=new THREE.Color(light?'#39404f':'#aeb8d4');C.bg=new THREE.Color(css.getPropertyValue('--bg').trim()||'#07090f');
+ C.edge=light?new THREE.Color('#b8300c'):new THREE.Color(1,.55,.35)}
+palette();
+function paint(c,i,col,k){if(light){k=Math.min(k,1);c[i*3]=C.bg.r+(col.r-C.bg.r)*k;c[i*3+1]=C.bg.g+(col.g-C.bg.g)*k;c[i*3+2]=C.bg.b+(col.b-C.bg.b)*k}
+ else{c[i*3]=col.r*k;c[i*3+1]=col.g*k;c[i*3+2]=col.b*k}}
+const clouds=[];
+function cloud(n,fill,order){const p=new Float32Array(n*3),c=new Float32Array(n*3);for(let i=0;i<n;i++)fill(i,p,c);const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(p,3));g.setAttribute('color',new THREE.BufferAttribute(c,3));
+ const o=new THREE.Points(g,new THREE.PointsMaterial({size:small?2.3:3,sizeAttenuation:false,vertexColors:true,transparent:true,depthWrite:false}));o.renderOrder=order;sc.add(o);clouds.push(o);return o}
+// фон: кольца, перекрестье и шкала по краю. Рисуется поверх следа, чтобы в светлой теме след не закрашивал кольца.
+const BG=small?5000:9000,bgK=new Float32Array(BG);
+const grid=cloud(BG,(i,p)=>{const k=i%10;let x,y;
+ if(k<7){const ring=1+i%4,a=R()*TAU,rr=ring*.25+(R()-.5)*.006;x=Math.cos(a)*rr;y=Math.sin(a)*rr;bgK[i]=ring==4?.7:.4}
+ else if(k<9){const t=(R()*2-1),v=i%2;x=v?t:0;y=v?0:t;bgK[i]=.22}
+ else{const tick=Math.floor(R()*72),a=tick/72*TAU,rr=1+R()*(tick%6?.025:.06);x=Math.cos(a)*rr;y=Math.sin(a)*rr;bgK[i]=.5}
+ p[i*3]=x;p[i*3+1]=y},2);
+function recolorGrid(){const c=grid.geometry.attributes.color.array;for(let i=0;i<BG;i++)paint(c,i,C.cold,light?bgK[i]*1.1:bgK[i]);grid.geometry.attributes.color.needsUpdate=true}
+// луч как на ЭЛТ: луч поджигает зёрна, каждое гаснет со своей скоростью
+const FN=small?14000:30000,fang=new Float32Array(FN),fI=new Float32Array(FN),fk=new Float32Array(FN),fpow=new Float32Array(FN);
+const field=cloud(FN,(i,p)=>{const a=R()*TAU,rr=Math.sqrt(R());fang[i]=a;fk[i]=.966+R()*.02;p[i*3]=Math.cos(a)*rr;p[i*3+1]=Math.sin(a)*rr},0);
+field.material.size=small?2:2.6;
+const EN=small?500:900,edge=cloud(EN,(i,p)=>{p[i*3]=R();p[i*3+1]=(R()-.5)*.012},1);
+// точки сервисов: ядро и расходящийся круг-отклик
+const BN=small?160:260;
+T.forEach(t=>{const a=t.a*Math.PI/180;t.x=Math.cos(a)*t.r;t.y=Math.sin(a)*t.r;t.ang=a;t.glow=0;
+ t.o=cloud(BN,()=>{},3);t.o.position.set(t.x,t.y,0);t.seed=Array.from({length:BN},()=>[R()*TAU,R()])});
+function applyTheme(){palette();clouds.forEach(o=>{o.material.blending=light?THREE.NormalBlending:THREE.AdditiveBlending;o.material.needsUpdate=true});recolorGrid();if(still)draw(.6)}
+applyTheme();document.addEventListener('sm-theme',applyTheme);
+// подписи и список
+const rows=document.getElementById('rows');
+T.forEach(t=>{
+ const l=document.createElement('a');l.className='blip';l.textContent=t.n;l.href=t.href;
+ l.style.left=(t.x+V)/(2*V)*100+'%';l.style.top=(V-t.y)/(2*V)*100+'%';box.append(l);t.l=l;
+ const row=document.createElement('a');row.className='row';row.href=t.href;row.innerHTML='<b></b><small>работает</small><span></span>';
+ row.children[0].textContent=t.n;row.children[2].textContent=t.d;
+ const on=()=>t.hold=1,off=()=>t.hold=0;row.onmouseenter=on;row.onfocus=on;row.onmouseleave=off;row.onblur=off;l.onmouseenter=on;l.onmouseleave=off;rows.append(row)});
+function size(){const w=box.clientWidth;r.setSize(w,w,false)}
+addEventListener('resize',size);size();
+let prev=null;
+function draw(lead,dt=1){
+ for(let i=0;i<FN;i++)fpow[i]=Math.pow(fk[i],dt);
+ const step=prev===null?.05:Math.min(.3,((prev-lead)%TAU+TAU)%TAU);prev=lead;
+ edge.rotation.z=lead;
+ const fc=field.geometry.attributes.color.array;
+ for(let i=0;i<FN;i++){const d=((fang[i]-lead)%TAU+TAU)%TAU;
+  if(d<step+.01)fI[i]=.7+R()*.3;else fI[i]*=fpow[i];
+  if(R()<.0004)fI[i]=Math.max(fI[i],.5);
+  const k=fI[i]*(.85+R()*.15);
+  if(light)paint(fc,i,C.hot,k*.9);else{fc[i*3]=C.hot.r*k;fc[i*3+1]=C.hot.g*k*(.8+fI[i]*.4);fc[i*3+2]=C.hot.b*k*(.6+fI[i]*.8)}}
+ field.geometry.attributes.color.needsUpdate=true;
+ const ec=edge.geometry.attributes.color.array;for(let i=0;i<EN;i++)paint(ec,i,C.edge,light?.7+R()*.3:.5+R()*.8);edge.geometry.attributes.color.needsUpdate=true;
+ T.forEach(t=>{let d=((t.ang-lead)%TAU+TAU)%TAU;if(d>TAU-.06||d<.02)t.glow=1;t.glow=Math.max(t.glow*.988,t.hold?1:0,still?.7:0);
+  const g=t.glow,p=t.o.geometry.attributes.position,c=t.o.geometry.attributes.color,ring=.035+(1-g)*.17;
+  for(let i=0;i<BN;i++){const[a,q]=t.seed[i],core=i<BN*.45,rr=core?Math.sqrt(q)*.026:ring+(q-.5)*.008,k=core?.6+.9*g:g*g*1.1;
+   p.array[i*3]=Math.cos(a)*rr;p.array[i*3+1]=Math.sin(a)*rr;paint(c.array,i,C.hot,k)}
+  p.needsUpdate=c.needsUpdate=true;t.l.style.opacity=.7+.3*g;t.l.classList.toggle('on',g>.5)});
+ r.render(sc,cam)}
+// луч идёт по часовой: полный круг за 6 секунд
+let last=0;function tick(ts){const dt=last?Math.min(6,(ts-last)/16.7):1;last=ts;draw(-(ts/1000)*TAU/6%TAU,dt);requestAnimationFrame(tick)}
+if(still)draw(.6);else requestAnimationFrame(tick);
+</script>
+</body>
+</html>

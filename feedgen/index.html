@@ -5,20 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>Генератор фидов</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/theme.css">
 <style>
-:root{--bg:#f6f6f3;--card:#fff;--ink:#1c1c1a;--muted:#6d6d66;--line:#e2e2dc;--accent:#1f5f4a;--accent-ink:#fff;--warn-bg:#fdf3dc;--warn:#7a5500;--err-bg:#fbe6e3;--err:#962c1f}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+/* цвета и шрифты из общего theme.css, здесь только раскладка генератора */
+:root{--card:var(--surface);--warn-bg:var(--warn-soft);--err-bg:var(--err-soft)}
 main{max-width:860px;margin:0 auto;padding:40px 16px 80px}
-h1{font-size:28px;margin:0 0 4px}
-h2{font-size:18px;margin:36px 0 12px}
+h1{font-size:28px;margin:0 0 8px}
+h2{font-size:17px;margin:36px 0 12px}
 p{margin:0 0 12px}
 .muted{color:var(--muted);font-size:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:16px}
+.card{margin-top:16px}
 form.row,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-input,select{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);min-width:0;flex:1 1 260px}
-button,a.btn{font:inherit;font-weight:600;padding:10px 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none;white-space:nowrap}
-button.ghost,a.btn.ghost{background:transparent;color:var(--accent)}
+input:not([type=checkbox]):not([type=radio]),select{flex:1 1 260px}
+button:not(.link),a.btn{font:600 15px/1 var(--body);padding:11px 16px;border-radius:var(--radius-s);border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center}
+button:not(.link):hover,a.btn:hover{filter:brightness(1.07)}
+button.ghost,a.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+button.ghost:hover,a.btn.ghost:hover{border-color:var(--accent);background:var(--accent-soft);filter:none}
 button.danger{background:transparent;color:var(--err);border-color:var(--line)}
 button:disabled{opacity:.5;cursor:default}
 .note{padding:10px 12px;border-radius:8px;margin-top:10px;font-size:14px;background:var(--warn-bg);color:var(--warn)}
@@ -32,7 +35,7 @@ label{display:block;font-size:14px;color:var(--muted);margin:14px 0 4px}
 .feed h3{font-size:16px;margin:0}
 .feed .row{margin-top:10px}
 [hidden]{display:none!important}
-#overlay{position:fixed;inset:0;background:rgba(20,20,18,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
+#overlay{position:fixed;inset:0;background:rgba(5,7,12,.55);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
 #overlay .box{background:var(--card);border-radius:12px;padding:24px;width:100%;max-width:420px}
 #overlay h3{margin:0 0 12px;font-size:18px}
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;position:relative}
@@ -41,13 +44,13 @@ label{display:block;font-size:14px;color:var(--muted);margin:14px 0 4px}
 @keyframes slide{from{left:-35%}to{left:100%}}
 @media (prefers-reduced-motion:reduce){.bar.run i{animation:none;width:100%;opacity:.5}}
 label.check{display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:15px;margin:8px 0}
-label.check input{flex:none;margin-top:5px}
+label.check input{margin-top:2px}
 .sub{margin:0 0 8px 26px}
 .hint{display:block;color:var(--muted);font-size:13px}
 .ok{color:var(--accent)}.bad{color:var(--err)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 12px}
 button.link{all:unset;cursor:pointer;color:var(--err);font-size:13px;margin-left:6px}
-select.add{flex:none;width:auto;margin-top:10px;color:var(--accent);font-weight:600;border-style:dashed}
+select.add{flex:none;width:auto;margin-top:10px;color:var(--accent);font-weight:600;border-style:dashed;background-color:transparent}
 .sub label:not(.check){margin-top:10px}
 .file{padding:10px 0;border-top:1px solid var(--line)}
 </style>
@@ -57,7 +60,7 @@ select.add{flex:none;width:auto;margin-top:10px;color:var(--accent);font-weight:
   <h1>Генератор фидов</h1>
   <p class="muted">Вставь ссылку на страницу со списком квартир. Отметь площадки и получи ссылки на фиды. Они обновляются раз в сутки.</p>
 
-  <div class="card">
+  <div class="card" id="createBox">
     <form class="row" id="form">
       <input id="url" type="url" required placeholder="https://сайт.ru/catalog/" aria-label="Адрес страницы">
       <button id="go">Найти квартиры</button>
@@ -415,6 +418,7 @@ function feedCard(f) {
   if (s.error) {
     const n = document.createElement('div'); n.className = 'note err'; n.textContent = s.error; c.append(n);
   }
+  if (!f.mine) return c;     // чужой фид: только ссылки
   const row = document.createElement('div'); row.className = 'row';
   const up = document.createElement('button'); up.className = 'ghost'; up.textContent = 'Обновить сейчас';
   up.onclick = async () => {
@@ -440,6 +444,12 @@ async function loadFeeds() {
   } catch (err) { fail(err); }
 }
 loadFeeds();
+api('api/me').then(u => {
+  if (u.role === 'viewer') {
+    $('createBox').hidden = $('preview').hidden = true;
+    document.querySelector('main > p.muted').textContent = 'Фиды, к которым тебе дали доступ. Скопируй ссылку и вставь её в кабинет площадки.';
+  }
+}).catch(() => {});
 </script>
 </body>
 </html>

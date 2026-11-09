@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Собирает галерею концепций главной в папку site/. Запуск: py -I build.py"""
+"""Архив концепций главной: собирает галерею в site/ для просмотра локально.
+Выбрана «Ядро», она живёт в portal/web/index.html. Запуск: py -I build.py"""
 import os, json, re
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, 'site')
@@ -27,7 +28,10 @@ def add(slug, title, style, fonts, css, body, js=''):
 for slug, title, style in (('shahmatka', 'Шахматка', 'Строгая сетка и подсветка ячеек'),
                            ('core', 'Ядро', '3D-облако частиц меняет форму'),
                            ('conveyor', 'Конвейер', 'Точки и наезжающие карточки')):
-    src = open(os.path.join(HERE, f'home-{slug}.html'), encoding='utf8').read()
+    path = os.path.join(HERE, f'home-{slug}.html')
+    if not os.path.exists(path):           # остальные концепции лежат в архиве
+        path = os.path.join(HERE, 'archive', f'home-{slug}.html')
+    src = open(path, encoding='utf8').read()
     html = ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<style>html,body{{margin:0}}body{{padding-bottom:76px}}[hidden]{{display:none!important}}</style></head><body>{src}<script src="../tools.js"></script></body></html>')
     with open(os.path.join(OUT, 'v', slug + '.html'), 'w', encoding='utf8') as fh:

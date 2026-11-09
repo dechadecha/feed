@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Веб-обёртка над engine.py. Слушает только 127.0.0.1, пароль ставит nginx.
+"""Веб-обёртка над engine.py. Слушает только 127.0.0.1.
+
+Кто пришёл, говорит nginx: заголовки X-User-* ставит портал после проверки входа,
+nginx перезаписывает их у каждого запроса, подделать снаружи нельзя.
 
 Тяжёлая работа идёт отдельным процессом engine.py: сам сервер почти не ест
 памяти, а падение разбора чужого сайта его не задевает.
@@ -48,7 +51,23 @@ def job_state(job):
     return {'done': False, 'log': lines[-1][9:] if lines else 'в очереди'}
 
 
-def feeds():
+ROLES = {'viewer': 0, 'editor': 1, 'admin': 2}
+
+
+def who(headers):
+    return {'id': headers.get('X-User-Id') or '', 'role': headers.get('X-User-Role') or '',
+            'grants': {g for g in (headers.get('X-User-Grants') or '').split(',') if g}}
+
+
+def can_see(user, spec):
+    return user['role'] == 'admin' or spec.get('owner') == user['id'] or spec['slug'] in user['grants']
+
+
+def can_edit(user, spec):
+    return user['role'] == 'admin' or (user['role'] == 'editor' and spec.get('owner') == user['id'])
+
+
+def feeds(user=None):
     folder = os.path.join(DATA, 'feeds')
     out = []
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
@@ -56,10 +75,13 @@ def feeds():
             continue
         with open(os.path.join(folder, name), encoding='utf-8') as fh:
             s = json.load(fh)
+        if user and not can_see(user, s):
+            continue
         status = s.get('status') or {}
         files = status.get('files') or [{'fmt': 'yml', 'file': 'feed.xml', 'label': 'Директ: YML',
                                          'count': status.get('count')}]
         out.append({'slug': s['slug'], 'name': s['name'], 'page': s['page'], 'status': status,
+                    'owner': s.get('owner') or '', 'mine': bool(user and can_edit(user, s)),
                     'files': [{**f, 'url': f'{PUBLIC_URL}/{s["slug"]}/{f["file"]}',
                                'check': (status.get('checks') or {}).get(f['fmt'])} for f in files]})
     return out
@@ -83,8 +105,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/':
             with open(os.path.join(HERE, 'index.html'), 'rb') as fh:
                 return self.send(200, fh.read(), 'text/html; charset=utf-8')
+        user = who(self.headers)
+        if path == '/api/me':
+            return self.send(200, {'role': user['role']})
         if path == '/api/feeds':
-            return self.send(200, feeds())
+            return self.send(200, feeds(user))
         m = re.fullmatch(r'/api/job/(\w+)', path)
         if m:
             state = job_state(m.group(1))
@@ -104,6 +129,24 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send(400, {'error': 'плохой JSON'})
         path = self.path.split('?')[0]
+        user = who(self.headers)
+        if path == '/api/admin/reassign':    # пользователя удалили: его фиды переходят админу
+            if user['role'] != 'admin':
+                return self.send(403, {'error': 'только для админа'})
+            folder, moved = os.path.join(DATA, 'feeds'), 0
+            for name in os.listdir(folder) if os.path.isdir(folder) else []:
+                p = os.path.join(folder, name)
+                with open(p, encoding='utf-8') as fh:
+                    s = json.load(fh)
+                if s.get('owner') == str(body.get('old')):
+                    s['owner'] = str(body.get('new'))
+                    with open(p + '.tmp', 'w', encoding='utf-8') as fh:
+                        json.dump(s, fh, ensure_ascii=False)
+                    os.replace(p + '.tmp', p)
+                    moved += 1
+            return self.send(200, {'moved': moved})
+        if ROLES.get(user['role'], -1) < ROLES['editor']:
+            return self.send(403, {'error': 'Только просмотр: создавать и менять фиды нельзя'})
 
         if path == '/api/analyze':
             url = str(body.get('url') or '').strip()
@@ -118,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
             os.makedirs(JOBS, exist_ok=True)
             opts = os.path.join(JOBS, uuid.uuid4().hex + '.opts')
             with open(opts, 'w', encoding='utf-8') as fh:
-                json.dump({k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids')},
+                json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids')}, 'owner': user['id']},
                           fh, ensure_ascii=False)
             return self.send(200, {'job': start(['create', draft, opts])})
 
@@ -135,6 +178,9 @@ class Handler(BaseHTTPRequestHandler):
             spec = os.path.join(DATA, 'feeds', slug + '.json')
             if not os.path.exists(spec):
                 return self.send(404, {'error': 'нет такого фида'})
+            with open(spec, encoding='utf-8') as fh:
+                if not can_edit(user, json.load(fh)):
+                    return self.send(403, {'error': 'Это не твой фид'})
             if action == 'refresh':
                 return self.send(200, {'job': start(['refresh', slug])})
             os.remove(spec)

@@ -1,0 +1,436 @@
+# -*- coding: utf-8 -*-
+"""Портал: вход по почте, роли, профиль, админка пользователей.
+
+Слушает только 127.0.0.1. nginx спрашивает /auth/check перед каждым запросом
+к инструментам и передаёт им X-User-Id, X-User-Role, X-User-Grants.
+
+Роли: viewer — смотрит фиды, к которым дали доступ; editor — создаёт и правит
+свои фиды; admin — всё, включая пользователей и правку карты.
+
+Первый админ: python3 app.py adduser почта admin
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import smtplib
+import sqlite3
+import sys
+import threading
+import time
+import urllib.request
+from email.message import EmailMessage
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(HERE, 'web')
+DATA = os.environ.get('PORTAL_DATA', os.path.join(HERE, 'data'))
+SITE = os.environ.get('PORTAL_URL', 'https://example.invalid').rstrip('/')
+FEEDGEN = os.environ.get('FEEDGEN_INTERNAL', 'http://127.0.0.1:8095')
+COOKIE = 'sm_session'
+SESSION_DAYS = 30
+ROLES = ('viewer', 'editor', 'admin')
+EMAIL = re.compile(r'^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$')
+LOCK = threading.Lock()
+
+
+def db():
+    os.makedirs(DATA, exist_ok=True)
+    con = sqlite3.connect(os.path.join(DATA, 'portal.db'), timeout=10)
+    con.row_factory = sqlite3.Row
+    con.executescript('''
+    create table if not exists users(id integer primary key, email text unique not null, name text default '',
+      surname text default '', role text not null default 'viewer', pass text not null default '',
+      avatar text default '', created integer not null);
+    create table if not exists sessions(token text primary key, user_id integer not null, expires integer not null);
+    create table if not exists resets(token text primary key, user_id integer not null, expires integer not null);
+    create table if not exists grants(user_id integer not null, slug text not null, primary key(user_id, slug));
+    create table if not exists settings(key text primary key, value text not null);
+    create table if not exists attempts(key text not null, at integer not null);
+    ''')
+    return con
+
+
+def hash_pw(password, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    h = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    return 'scrypt$' + base64.b64encode(salt).decode() + '$' + base64.b64encode(h).decode()
+
+
+def check_pw(password, stored):
+    try:
+        _, salt, h = stored.split('$')
+        return hmac.compare_digest(hash_pw(password, base64.b64decode(salt)).split('$')[2], h)
+    except ValueError:
+        return False
+
+
+def weak(password):
+    return 'Пароль от 8 символов' if len(password or '') < 8 or len(password) > 200 else ''
+
+
+def public(u):
+    return {'id': u['id'], 'email': u['email'], 'name': u['name'], 'surname': u['surname'],
+            'role': u['role'], 'avatar': f'/api/avatar/{u["id"]}?v={u["avatar"]}' if u['avatar'] else ''}
+
+
+def setting(con, key, default=''):
+    row = con.execute('select value from settings where key=?', (key,)).fetchone()
+    return row['value'] if row else default
+
+
+def too_many(con, key, limit=8, window=900):
+    """Перебор паролей: не больше limit попыток за 15 минут с одного адреса и на одну почту."""
+    now = int(time.time())
+    con.execute('delete from attempts where at<?', (now - window,))
+    n = con.execute('select count(*) from attempts where key=?', (key,)).fetchone()[0]
+    con.execute('insert into attempts values(?,?)', (key, now))
+    con.commit()
+    return n >= limit
+
+
+def send_mail(to, subject, text):
+    host = os.environ.get('SMTP_HOST')
+    if not host:
+        return False
+    msg = EmailMessage()
+    msg['From'] = os.environ.get('SMTP_FROM') or os.environ.get('SMTP_USER')
+    msg['To'], msg['Subject'] = to, subject
+    msg.set_content(text)
+    port = int(os.environ.get('SMTP_PORT', '465'))
+    cls = smtplib.SMTP_SSL if port == 465 else smtplib.SMTP
+    with cls(host, port, timeout=20) as s:
+        if port != 465:
+            s.starttls()
+        if os.environ.get('SMTP_USER'):
+            s.login(os.environ['SMTP_USER'], os.environ.get('SMTP_PASS', ''))
+        s.send_message(msg)
+    return True
+
+
+def reset_link(con, user_id, hours=24):
+    token = secrets.token_urlsafe(32)
+    con.execute('insert into resets values(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), user_id,
+                                                     int(time.time()) + hours * 3600))
+    con.commit()
+    return f'{SITE}/reset?t={token}'
+
+
+def feedgen(path, body, user):
+    req = urllib.request.Request(FEEDGEN + path, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={'Content-Type': 'application/json', 'X-User-Id': str(user['id']),
+                                          'X-User-Role': user['role'], 'X-User-Grants': ''})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+# Что требует какой роли сверх «вошёл». Остальное — любой вошедший.
+RULES = [
+    (re.compile(r'^/map/'), lambda method: 'admin' if method not in ('GET', 'HEAD') else None),
+]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, body, ctype='application/json; charset=utf-8', headers=()):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+    def ip(self):
+        return self.headers.get('X-Real-IP') or self.client_address[0]
+
+    def session(self, con):
+        c = SimpleCookie(self.headers.get('Cookie') or '')
+        token = c[COOKIE].value if COOKIE in c else ''
+        if not token:
+            return None, ''
+        key = hashlib.sha256(token.encode()).hexdigest()
+        row = con.execute('select u.* from sessions s join users u on u.id=s.user_id where s.token=? and s.expires>?',
+                          (key, int(time.time()))).fetchone()
+        return row, key
+
+    def cookie(self, token, age):
+        return ('Set-Cookie', f'{COOKIE}={token}; Path=/; Max-Age={age}; HttpOnly; Secure; SameSite=Lax')
+
+    def static(self, name):
+        path = os.path.join(WEB, name)
+        if not os.path.isfile(path):
+            return self.send(404, {'error': 'нет такой страницы'})
+        ctype = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+                 '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml'}.get(os.path.splitext(name)[1], 'application/octet-stream')
+        with open(path, 'rb') as fh:
+            self.send(200, fh.read(), ctype)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = self.path.split('?')[0]
+        con = db()
+        try:
+            user, _ = self.session(con)
+            if path == '/auth/check':
+                if not user:
+                    return self.send(401, {'error': 'нужен вход'})
+                need = None
+                for rx, rule in RULES:
+                    if rx.match(self.headers.get('X-Original-URI') or ''):
+                        need = rule(self.headers.get('X-Original-Method') or 'GET')
+                if need and ROLES.index(user['role']) < ROLES.index(need):
+                    return self.send(403, {'error': 'не хватает прав'})
+                grants = ','.join(r['slug'] for r in con.execute('select slug from grants where user_id=?', (user['id'],)))
+                return self.send(200, b'', 'text/plain', [('X-User-Id', str(user['id'])), ('X-User-Role', user['role']),
+                                                           ('X-User-Grants', grants)])
+            if path == '/api/me':
+                if not user:
+                    return self.send(401, {'error': 'нужен вход'})
+                return self.send(200, {**public(user), 'analysis_url': setting(con, 'analysis_url'),
+                                       'mail': bool(os.environ.get('SMTP_HOST'))})
+            m = re.fullmatch(r'/api/avatar/(\d+)', path)
+            if m:
+                if not user:
+                    return self.send(401, {'error': 'нужен вход'})
+                p = os.path.join(DATA, 'avatars', m.group(1) + '.jpg')
+                if not os.path.exists(p):
+                    return self.send(404, {'error': 'нет фото'})
+                with open(p, 'rb') as fh:
+                    return self.send(200, fh.read(), 'image/jpeg')
+            if path == '/api/users':
+                if not user or user['role'] != 'admin':
+                    return self.send(403, {'error': 'только для админа'})
+                users = [public(u) for u in con.execute('select * from users order by created')]
+                grants = {}
+                for r in con.execute('select user_id, slug from grants'):
+                    grants.setdefault(r['user_id'], []).append(r['slug'])
+                for u in users:
+                    u['grants'] = grants.get(u['id'], [])
+                return self.send(200, users)
+            if path == '/api/admin/feeds':
+                if not user or user['role'] != 'admin':
+                    return self.send(403, {'error': 'только для админа'})
+                return self.send(200, feedgen('/api/feeds', None, user))
+            # страницы
+            pages = {'/': 'index.html', '/login': 'login.html', '/reset': 'reset.html'}
+            if path in pages:
+                return self.static(pages[path])
+            if path in ('/app', '/app/'):
+                if not user:
+                    return self.send(302, b'', 'text/plain', [('Location', '/login?next=/app/')])
+                return self.static('app.html')
+            m = re.fullmatch(r'/static/([\w.\-]+)', path)
+            if m:
+                return self.static(m.group(1))
+            self.send(404, {'error': 'нет такого адреса'})
+        finally:
+            con.close()
+
+    def do_POST(self):
+        if 'application/json' not in self.headers.get('Content-Type', '') and not self.path.startswith('/api/avatar'):
+            return self.send(415, {'error': 'нужен JSON'})
+        size = int(self.headers.get('Content-Length') or 0)
+        if size > 3_000_000:
+            return self.send(413, {'error': 'слишком большой запрос'})
+        raw = self.rfile.read(size)
+        path = self.path.split('?')[0]
+        con = db()
+        try:
+            user, key = self.session(con)
+            if path == '/api/avatar':
+                if not user:
+                    return self.send(401, {'error': 'нужен вход'})
+                if not raw.startswith(b'\xff\xd8'):
+                    return self.send(400, {'error': 'нужна картинка JPEG'})
+                os.makedirs(os.path.join(DATA, 'avatars'), exist_ok=True)
+                with open(os.path.join(DATA, 'avatars', f'{user["id"]}.jpg'), 'wb') as fh:
+                    fh.write(raw)
+                con.execute('update users set avatar=? where id=?', (secrets.token_hex(4), user['id']))
+                con.commit()
+                return self.send(200, public(con.execute('select * from users where id=?', (user['id'],)).fetchone()))
+            try:
+                body = json.loads(raw or b'{}')
+            except ValueError:
+                return self.send(400, {'error': 'плохой JSON'})
+            return self.api(con, path, body, user, key)
+        finally:
+            con.close()
+
+    def api(self, con, path, body, user, key):
+        now = int(time.time())
+        if path == '/api/login':
+            email = str(body.get('email') or '').strip().lower()
+            if too_many(con, 'ip:' + self.ip()) or too_many(con, 'mail:' + email):
+                return self.send(429, {'error': 'Слишком много попыток. Подожди 15 минут'})
+            u = con.execute('select * from users where email=?', (email,)).fetchone()
+            if not u or not u['pass'] or not check_pw(str(body.get('password') or ''), u['pass']):
+                return self.send(401, {'error': 'Неверная почта или пароль'})
+            token = secrets.token_urlsafe(32)
+            con.execute('insert into sessions values(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), u['id'],
+                                                               now + SESSION_DAYS * 86400))
+            con.execute('delete from sessions where expires<?', (now,))
+            con.commit()
+            return self.send(200, public(u), headers=[self.cookie(token, SESSION_DAYS * 86400)])
+        if path == '/api/forgot':
+            email = str(body.get('email') or '').strip().lower()
+            if too_many(con, 'forgot:' + self.ip(), limit=5):
+                return self.send(429, {'error': 'Слишком много попыток. Подожди 15 минут'})
+            if not os.environ.get('SMTP_HOST'):
+                return self.send(503, {'error': 'Почта пока не подключена. Попроси администратора задать новый пароль'})
+            u = con.execute('select * from users where email=?', (email,)).fetchone()
+            if u:
+                link = reset_link(con, u['id'], hours=2)
+                threading.Thread(target=send_mail, args=(u['email'], 'Восстановление пароля Feed Platform',
+                                 f'Чтобы задать новый пароль, открой ссылку в течение двух часов:\n{link}\n\n'
+                                 'Если это был не ты, просто проигнорируй письмо.'), daemon=True).start()
+            return self.send(200, {'ok': True})      # одинаковый ответ: не выдаём, есть ли такая почта
+        if path == '/api/reset':
+            token = hashlib.sha256(str(body.get('token') or '').encode()).hexdigest()
+            row = con.execute('select * from resets where token=? and expires>?', (token, now)).fetchone()
+            if not row:
+                return self.send(400, {'error': 'Ссылка устарела. Запроси новую'})
+            err = weak(body.get('password'))
+            if err:
+                return self.send(400, {'error': err})
+            con.execute('update users set pass=? where id=?', (hash_pw(body['password']), row['user_id']))
+            con.execute('delete from resets where user_id=?', (row['user_id'],))
+            con.execute('delete from sessions where user_id=?', (row['user_id'],))
+            con.commit()
+            return self.send(200, {'ok': True})
+
+        if not user:
+            return self.send(401, {'error': 'нужен вход'})
+        if path == '/api/logout':
+            con.execute('delete from sessions where token=?', (key,))
+            con.commit()
+            return self.send(200, {'ok': True}, headers=[self.cookie('', 0)])
+        if path == '/api/profile':
+            name, surname = (str(body.get(k) or '').strip()[:60] for k in ('name', 'surname'))
+            con.execute('update users set name=?, surname=? where id=?', (name, surname, user['id']))
+            con.commit()
+            return self.send(200, public(con.execute('select * from users where id=?', (user['id'],)).fetchone()))
+        if path == '/api/password':
+            if not check_pw(str(body.get('old') or ''), user['pass']):
+                return self.send(400, {'error': 'Текущий пароль неверный'})
+            err = weak(body.get('password'))
+            if err:
+                return self.send(400, {'error': err})
+            con.execute('update users set pass=? where id=?', (hash_pw(body['password']), user['id']))
+            con.execute('delete from sessions where user_id=? and token<>?', (user['id'], key))
+            con.commit()
+            return self.send(200, {'ok': True})
+
+        if user['role'] != 'admin':
+            return self.send(403, {'error': 'только для админа'})
+        if path == '/api/settings':
+            url = str(body.get('analysis_url') or '').strip()
+            if url and not url.startswith('https://'):
+                return self.send(400, {'error': 'Нужна ссылка https://'})
+            con.execute('insert or replace into settings values(?,?)', ('analysis_url', url[:500]))
+            con.commit()
+            return self.send(200, {'ok': True})
+        if path == '/api/users/create':
+            email = str(body.get('email') or '').strip().lower()
+            role = body.get('role') if body.get('role') in ROLES else 'viewer'
+            if not EMAIL.match(email):
+                return self.send(400, {'error': 'Нужна почта'})
+            if con.execute('select 1 from users where email=?', (email,)).fetchone():
+                return self.send(400, {'error': 'Такой пользователь уже есть'})
+            password = str(body.get('password') or '')
+            err = weak(password) if password else ''
+            if err:
+                return self.send(400, {'error': err})
+            cur = con.execute('insert into users(email, name, surname, role, pass, created) values(?,?,?,?,?,?)',
+                              (email, str(body.get('name') or '')[:60], str(body.get('surname') or '')[:60], role,
+                               hash_pw(password) if password else '', now))
+            con.commit()
+            out = {'id': cur.lastrowid}
+            if not password:                       # пароль задаст сам по ссылке
+                out['link'] = reset_link(con, cur.lastrowid, hours=72)
+                out['sent'] = self.mail_invite(email, out['link'])
+            return self.send(200, out)
+        m = re.fullmatch(r'/api/users/(\d+)/(role|password|link|delete|grants)', path)
+        if not m:
+            return self.send(404, {'error': 'нет такого адреса'})
+        uid, action = int(m.group(1)), m.group(2)
+        target = con.execute('select * from users where id=?', (uid,)).fetchone()
+        if not target:
+            return self.send(404, {'error': 'нет такого пользователя'})
+        admins = con.execute("select count(*) from users where role='admin'").fetchone()[0]
+        if action == 'role':
+            role = body.get('role')
+            if role not in ROLES:
+                return self.send(400, {'error': 'нет такой роли'})
+            if target['role'] == 'admin' and role != 'admin' and admins <= 1:
+                return self.send(400, {'error': 'Должен остаться хотя бы один админ'})
+            con.execute('update users set role=? where id=?', (role, uid))
+        elif action == 'password':
+            err = weak(body.get('password'))
+            if err:
+                return self.send(400, {'error': err})
+            con.execute('update users set pass=? where id=?', (hash_pw(body['password']), uid))
+            con.execute('delete from sessions where user_id=?', (uid,))
+        elif action == 'link':
+            link = reset_link(con, uid, hours=72)
+            return self.send(200, {'link': link, 'sent': self.mail_invite(target['email'], link, reset=True)})
+        elif action == 'grants':
+            slugs = [s for s in body.get('slugs') or [] if re.fullmatch(r'[a-z0-9\-]{1,60}', str(s))]
+            con.execute('delete from grants where user_id=?', (uid,))
+            con.executemany('insert into grants values(?,?)', [(uid, s) for s in slugs])
+        elif action == 'delete':
+            if uid == user['id']:
+                return self.send(400, {'error': 'Себя удалить нельзя'})
+            if target['role'] == 'admin' and admins <= 1:
+                return self.send(400, {'error': 'Должен остаться хотя бы один админ'})
+            try:      # фиды уволенного не ломаются: они переходят тому, кто удаляет
+                feedgen('/api/admin/reassign', {'old': str(uid), 'new': str(user['id'])}, user)
+            except OSError as exc:
+                return self.send(502, {'error': f'Генератор не ответил, фиды не переданы: {exc}'})
+            for t in ('sessions', 'resets', 'grants'):
+                con.execute(f'delete from {t} where user_id=?', (uid,))
+            con.execute('delete from users where id=?', (uid,))
+            try:
+                os.remove(os.path.join(DATA, 'avatars', f'{uid}.jpg'))
+            except OSError:
+                pass
+        con.commit()
+        return self.send(200, {'ok': True})
+
+    def mail_invite(self, email, link, reset=False):
+        text = (f'Для тебя задали сброс пароля в Feed Platform. Новый пароль можно задать по ссылке (действует 3 дня):\n{link}'
+                if reset else f'Тебя пригласили в Feed Platform. Задай пароль по ссылке (действует 3 дня):\n{link}')
+        try:
+            return send_mail(email, 'Feed Platform: пароль', text)
+        except (OSError, smtplib.SMTPException):
+            return False
+
+
+def cli(args):
+    if len(args) >= 2 and args[0] == 'adduser':
+        email, role = args[1].lower(), (args[2] if len(args) > 2 else 'admin')
+        password = secrets.token_urlsafe(12)
+        con = db()
+        con.execute('insert or replace into users(email, role, pass, created) values(?,?,?,?)',
+                    (email, role, hash_pw(password), int(time.time())))
+        con.commit()
+        print(f'{email} {role} пароль: {password}')
+        return True
+    return False
+
+
+if __name__ == '__main__':
+    if not cli(sys.argv[1:]):
+        port = int(os.environ.get('PORTAL_PORT', '8096'))
+        ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()

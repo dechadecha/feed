@@ -10,3 +10,5 @@ __pycache__/
 # старые выгрузки
 *.xml
 !feedgen/schemas/*.xsd
+portal/data/
+.claude/
