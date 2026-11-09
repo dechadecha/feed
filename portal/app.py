@@ -10,6 +10,7 @@
 Первый админ: python3 app.py adduser почта admin
 """
 import base64
+import struct
 import hashlib
 import hmac
 import json
@@ -21,6 +22,7 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 from http.cookies import SimpleCookie
@@ -53,6 +55,16 @@ def db():
     create table if not exists settings(key text primary key, value text not null);
     create table if not exists attempts(key text not null, at integer not null);
     ''')
+    # миграции: колонки, которых не было в первых версиях
+    have = {r['name'] for r in con.execute('pragma table_info(sessions)')}
+    for col, kind in (('created', 'integer default 0'), ('seen', 'integer default 0'), ('ip', "text default ''"), ('ua', "text default ''")):
+        if col not in have:
+            con.execute(f'alter table sessions add column {col} {kind}')
+    have = {r['name'] for r in con.execute('pragma table_info(users)')}
+    for col, kind in (('totp', "text default ''"), ('totp_pending', "text default ''"), ('totp_step', 'integer default 0'),
+                      ('recovery', "text default ''")):
+        if col not in have:
+            con.execute(f'alter table users add column {col} {kind}')
     return con
 
 
@@ -92,8 +104,42 @@ def clean_email(value):
 
 
 
+# --- двухфакторный вход: TOTP (RFC 6238), как в Яндекс Ключе и Google Authenticator ---
+def totp_at(secret, step):
+    key = base64.b32decode(secret + '=' * (-len(secret) % 8))
+    h = hmac.new(key, struct.pack('>Q', step), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return '%06d' % ((struct.unpack('>I', h[o:o + 4])[0] & 0x7fffffff) % 1000000)
+
+
+def totp_check(secret, code, last_step=0):
+    """Код совпал: шаг, на котором совпал (±30 секунд на расхождение часов). Повтор того же кода не принимается."""
+    code = re.sub(r'\s', '', str(code or ''))
+    if not secret or not re.fullmatch(r'\d{6}', code):
+        return 0
+    now = int(time.time()) // 30
+    for step in (now - 1, now, now + 1):
+        if step > last_step and hmac.compare_digest(totp_at(secret, step), code):
+            return step
+    return 0
+
+
+def use_recovery(con, u, code):
+    """Запасной код: одноразовый, на случай потерянного телефона."""
+    code = re.sub(r'[\s-]', '', str(code or '')).lower()
+    if not re.fullmatch(r'[a-f0-9]{10}', code):
+        return False
+    hashes = [h for h in (u['recovery'] or '').split(',') if h]
+    h = hashlib.sha256(code.encode()).hexdigest()
+    if h not in hashes:
+        return False
+    hashes.remove(h)
+    con.execute('update users set recovery=? where id=?', (','.join(hashes), u['id']))
+    return True
+
+
 def public(u):
-    return {'id': u['id'], 'email': u['email'], 'name': u['name'], 'surname': u['surname'],
+    return {'twofa': bool(u['totp']), 'id': u['id'], 'email': u['email'], 'name': u['name'], 'surname': u['surname'],
             'role': u['role'], 'avatar': f'/api/avatar/{u["id"]}?v={u["avatar"]}' if u['avatar'] else ''}
 
 
@@ -180,7 +226,18 @@ class Handler(BaseHTTPRequestHandler):
         key = hashlib.sha256(token.encode()).hexdigest()
         row = con.execute('select u.* from sessions s join users u on u.id=s.user_id where s.token=? and s.expires>?',
                           (key, int(time.time()))).fetchone()
+        if row:      # «последняя активность» для списка устройств, не чаще раза в 5 минут
+            now = int(time.time())
+            con.execute('update sessions set seen=?, ip=? where token=? and seen<?', (now, self.ip()[:45], key, now - 300))
+            con.commit()
         return row, key
+
+    def new_session(self, con, user_id):
+        token, now = secrets.token_urlsafe(32), int(time.time())
+        con.execute('insert into sessions(token, user_id, expires, created, seen, ip, ua) values(?,?,?,?,?,?,?)',
+                    (hashlib.sha256(token.encode()).hexdigest(), user_id, now + SESSION_DAYS * 86400, now, now,
+                     self.ip()[:45], (self.headers.get('User-Agent') or '')[:300]))
+        return token
 
     def cookie(self, token, age):
         return ('Set-Cookie', f'{COOKIE}={token}; Path=/; Max-Age={age}; HttpOnly; Secure; SameSite=Lax')
@@ -201,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split('?')[0]
         con = db()
         try:
-            user, _ = self.session(con)
+            user, key = self.session(con)
             if path == '/auth/check':
                 if not user:
                     return self.send(401, {'error': 'нужен вход'})
@@ -230,6 +287,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(404, {'error': 'нет фото'})
                 with open(p, 'rb') as fh:
                     return self.send(200, fh.read(), 'image/jpeg')
+            if path == '/api/sessions':
+                if not user:
+                    return self.send(401, {'error': 'нужен вход'})
+                rows = con.execute('select * from sessions where user_id=? and expires>? order by seen desc',
+                                   (user['id'], int(time.time())))
+                return self.send(200, [{'id': r['token'][:16], 'current': r['token'] == key, 'created': r['created'],
+                                        'seen': r['seen'], 'ip': r['ip'], 'ua': r['ua']} for r in rows])
             if path == '/api/users':
                 if not user or user['role'] != 'admin':
                     return self.send(403, {'error': 'только для админа'})
@@ -305,9 +369,17 @@ class Handler(BaseHTTPRequestHandler):
             ok = check_pw(password[:128], u['pass'] if u and u['pass'] else hash_pw('x'))
             if not u or not u['pass'] or not ok:
                 return self.send(401, {'error': 'Неверная почта или пароль'})
-            token = secrets.token_urlsafe(32)
-            con.execute('insert into sessions values(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), u['id'],
-                                                               now + SESSION_DAYS * 86400))
+            if u['totp']:
+                code = body.get('code')
+                if not code:
+                    return self.send(200, {'need_code': True})       # пароль верный, нужен код из приложения
+                step = totp_check(u['totp'], code, u['totp_step'] or 0)
+                if step:
+                    con.execute('update users set totp_step=? where id=?', (step, u['id']))
+                elif not use_recovery(con, u, code):
+                    con.commit()
+                    return self.send(401, {'error': 'Код не подошёл', 'need_code': True})
+            token = self.new_session(con, u['id'])
             con.execute('delete from sessions where expires<?', (now,))
             con.commit()
             return self.send(200, public(u), headers=[self.cookie(token, SESSION_DAYS * 86400)])
@@ -325,9 +397,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': 'Такая почта уже зарегистрирована. Войди или восстанови пароль'})
             cur = con.execute("insert into users(email, name, surname, role, pass, created) values(?,?,?,'pending',?,?)",
                               (email, name, surname, hash_pw(body['password']), now))
-            token = secrets.token_urlsafe(32)
-            con.execute('insert into sessions values(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), cur.lastrowid,
-                                                               now + SESSION_DAYS * 86400))
+            token = self.new_session(con, cur.lastrowid)
             con.commit()
             for a in con.execute("select email from users where role='admin'"):    # админам — письмо, если почта есть
                 threading.Thread(target=lambda to=a['email']: self.quiet_mail(to, 'Feed Platform: новая регистрация',
@@ -376,6 +446,40 @@ class Handler(BaseHTTPRequestHandler):
             con.execute('update users set name=?, surname=? where id=?', (name, surname, user['id']))
             con.commit()
             return self.send(200, public(con.execute('select * from users where id=?', (user['id'],)).fetchone()))
+        if path == '/api/sessions/revoke':
+            sid = str(body.get('id') or '')
+            if body.get('all') is True:
+                con.execute('delete from sessions where user_id=? and token<>?', (user['id'], key))
+            elif re.fullmatch(r'[0-9a-f]{16}', sid):
+                con.execute('delete from sessions where user_id=? and substr(token,1,16)=? and token<>?', (user['id'], sid, key))
+            con.commit()
+            return self.send(200, {'ok': True})
+        if path == '/api/2fa/setup':
+            if user['totp']:
+                return self.send(400, {'error': 'Двухфакторный вход уже включён'})
+            secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip('=')
+            con.execute('update users set totp_pending=? where id=?', (secret, user['id']))
+            con.commit()
+            uri = f'otpauth://totp/Search%20Marketing:{urllib.parse.quote(user["email"])}?secret={secret}&issuer=Search%20Marketing'
+            return self.send(200, {'secret': secret, 'uri': uri})
+        if path == '/api/2fa/enable':
+            step = totp_check(user['totp_pending'], body.get('code'))
+            if not step:
+                return self.send(400, {'error': 'Код не подошёл. Проверь время на телефоне и введи свежий код'})
+            codes = [secrets.token_hex(5) for _ in range(8)]
+            con.execute("update users set totp=totp_pending, totp_pending='', totp_step=?, recovery=? where id=?",
+                        (step, ','.join(hashlib.sha256(c.encode()).hexdigest() for c in codes), user['id']))
+            con.execute('delete from sessions where user_id=? and token<>?', (user['id'], key))
+            con.commit()
+            return self.send(200, {'recovery': [c[:5] + '-' + c[5:] for c in codes]})
+        if path == '/api/2fa/disable':
+            if not check_pw(str(body.get('password') or '')[:128], user['pass']):
+                return self.send(400, {'error': 'Пароль неверный'})
+            if not (totp_check(user['totp'], body.get('code'), user['totp_step'] or 0) or use_recovery(con, user, body.get('code'))):
+                return self.send(400, {'error': 'Код не подошёл'})
+            con.execute("update users set totp='', totp_pending='', recovery='' where id=?", (user['id'],))
+            con.commit()
+            return self.send(200, {'ok': True})
         if user['role'] == 'pending' and path not in ('/api/profile',):
             return self.send(403, {'error': 'Доступ откроется, когда админ подтвердит регистрацию'})
         if path == '/api/password':
@@ -421,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
                 out['link'] = reset_link(con, cur.lastrowid, hours=72)
                 out['sent'] = self.mail_invite(email, out['link'])
             return self.send(200, out)
-        m = re.fullmatch(r'/api/users/(\d+)/(role|password|link|delete|grants)', path)
+        m = re.fullmatch(r'/api/users/(\d+)/(role|password|link|delete|grants|reset2fa)', path)
         if not m:
             return self.send(404, {'error': 'нет такого адреса'})
         uid, action = int(m.group(1)), m.group(2)
@@ -441,6 +545,9 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self.send(400, {'error': err})
             con.execute('update users set pass=? where id=?', (hash_pw(body['password']), uid))
+            con.execute('delete from sessions where user_id=?', (uid,))
+        elif action == 'reset2fa':        # потерял телефон и запасные коды: админ снимает 2FA, дальше вход по паролю
+            con.execute("update users set totp='', totp_pending='', recovery='' where id=?", (uid,))
             con.execute('delete from sessions where user_id=?', (uid,))
         elif action == 'link':
             link = reset_link(con, uid, hours=72)

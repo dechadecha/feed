@@ -156,8 +156,11 @@ function profile(){
    <div class="row"><div style="flex:1 1 200px"><label class="f" for="n1">Новый</label><input id="n1" type="password" autocomplete="new-password" minlength="8" style="width:100%" required></div>
    <div style="flex:1 1 200px"><label class="f" for="n2">Ещё раз</label><input id="n2" type="password" autocomplete="new-password" minlength="8" style="width:100%" required></div></div>
    <div class="row mt"><button class="btn">Сменить пароль</button><span class="muted" style="font-size:13px">Забыл текущий? Выйди и нажми «Забыли пароль?» на входе</span></div><div class="note mt" hidden></div></form>
+  <div class="card" id="tfa"></div>
+  <div class="card" id="dev"><h2>Устройства</h2><p class="muted" style="margin:0 0 6px;font-size:14px">Где сейчас открыт твой кабинет. Незнакомое устройство — завершай его сессию и смени пароль.</p><div id="devList" class="muted">Загружаю…</div></div>
  </div>`);
  ava(p.querySelector('#bigAva'),me);
+ twofa(p.querySelector('#tfa'));devices();
  const note=(f,ok,t)=>{const n=f.querySelector('.note');n.className='note mt '+(ok?'ok':'err');n.textContent=t;n.hidden=false};
  p.querySelector('#pf').onsubmit=async e=>{e.preventDefault();try{me={...me,...await api('/api/profile',{name:$('nm').value,surname:$('sn').value})};drawMe();note(e.target,1,'Сохранено')}catch(x){note(e.target,0,x.message)}};
  p.querySelector('#pw').onsubmit=async e=>{e.preventDefault();if($('n1').value!==$('n2').value)return note(e.target,0,'Новые пароли не совпадают');
@@ -168,6 +171,44 @@ function profile(){
    const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.88));me={...me,...await api('/api/avatar',blob,true)};drawMe();ava($('bigAva'),me)}
   catch(x){note(p.querySelector('#pf'),0,'Фото не загрузилось: '+x.message)}};
 }
+
+// --- двухфакторный вход ---
+function twofa(box){
+ if(me.twofa){box.innerHTML=`<h2>Двухфакторный вход <span class="chip" style="background:var(--ok-soft);color:var(--ok)">включён</span></h2>
+  <p class="muted" style="margin:0 0 14px;font-size:14px">При входе кроме пароля спрашиваем код из приложения.</p><button class="btn danger small" id="off">Отключить</button>`;
+  box.querySelector('#off').onclick=()=>dialog(`<h3>Отключить двухфакторный вход?</h3><p class="muted">Подтверди паролем и кодом из приложения (или запасным кодом).</p>
+   <input name="pw" type="password" placeholder="Пароль" autocomplete="current-password" required style="margin-top:10px"><input name="code" inputmode="numeric" placeholder="Код" required style="margin-top:10px">
+   <div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no" formnovalidate>Отмена</button><button class="btn danger" value="ok">Отключить</button></div>`,
+   f=>api('/api/2fa/disable',{password:f.pw.value,code:f.code.value})).then(ok=>{if(ok){me.twofa=false;twofa(box)}});return}
+ box.innerHTML=`<h2>Двухфакторный вход</h2><p class="muted" style="margin:0 0 14px;font-size:14px">Даже если пароль утечёт, без телефона войти не получится. Нужно приложение: Яндекс Ключ, Google Authenticator или любое с кодами TOTP.</p><button class="btn small" id="on">Включить</button>`;
+ box.querySelector('#on').onclick=async()=>{let s;try{s=await api('/api/2fa/setup',{})}catch(x){return alert(x.message)}
+  await loadQR();
+  box.innerHTML=`<h2>Двухфакторный вход</h2><ol style="margin:0 0 14px;padding-left:20px;font-size:15px;line-height:1.7">
+   <li>Открой приложение и отсканируй код:</li></ol><div id="qr" style="background:#fff;padding:12px;border-radius:8px;display:inline-block"></div>
+   <p class="muted" style="font-size:13px">Не сканируется — введи ключ вручную: <code>${esc(s.secret.replace(/(.{4})/g,'$1 ').trim())}</code></p>
+   <form id="conf"><label class="f" for="c6">2. Введи шесть цифр из приложения</label><div class="row"><input id="c6" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" required style="max-width:180px"><button class="btn">Подтвердить</button><button type="button" class="btn ghost" id="cancel">Отмена</button></div><div class="note err mt" hidden></div></form>`;
+  new QRCode(box.querySelector('#qr'),{text:s.uri,width:184,height:184,correctLevel:QRCode.CorrectLevel.M});
+  box.querySelector('#cancel').onclick=()=>twofa(box);
+  box.querySelector('#conf').onsubmit=async e=>{e.preventDefault();const n=e.target.querySelector('.note');
+   try{const r=await api('/api/2fa/enable',{code:$('c6').value});me.twofa=true;
+    box.innerHTML=`<h2>Готово, двухфакторный вход включён</h2><p style="margin:0 0 10px">Сохрани запасные коды: каждый срабатывает один раз, если телефона нет под рукой. Больше мы их не покажем.</p>
+     <pre style="font:600 15px/1.8 ui-monospace,Consolas,monospace;background:var(--surface-2);padding:12px 16px;border-radius:8px;margin:0 0 14px;columns:2">${r.recovery.join('\n')}</pre>
+     <div class="row"><button class="btn ghost small" id="copy">Скопировать</button><button class="btn small" id="done">Я сохранил</button></div><p class="muted" style="font-size:13px">Остальные устройства вышли из кабинета: войди там заново с кодом.</p>`;
+    box.querySelector('#copy').onclick=e=>{navigator.clipboard.writeText(r.recovery.join('\n'));e.target.textContent='Скопировано'};
+    box.querySelector('#done').onclick=()=>{twofa(box);devices()}}
+   catch(x){n.textContent=x.message;n.hidden=false}}}}
+function loadQR(){return window.QRCode?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';s.onload=ok;s.onerror=()=>no(new Error('не загрузился генератор QR'));document.head.append(s)})}
+
+// --- устройства ---
+function device(ua){ua=ua||'';const os=/iPhone|iPad/.test(ua)?'iPhone':/Android/.test(ua)?'Android':/Windows/.test(ua)?'Windows':/Mac OS/.test(ua)?'Mac':/Linux/.test(ua)?'Linux':'Устройство';
+ const br=/YaBrowser/.test(ua)?'Яндекс Браузер':/Edg\//.test(ua)?'Edge':/OPR\//.test(ua)?'Opera':/Firefox/.test(ua)?'Firefox':/Chrome/.test(ua)?'Chrome':/Safari/.test(ua)?'Safari':'браузер';return br+' · '+os}
+const when=t=>t?new Date(t*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
+async function devices(){const box=$('devList');if(!box)return;let list;try{list=await api('/api/sessions')}catch(x){box.textContent=x.message;return}
+ box.className='';box.innerHTML=`<table><tbody>${list.map(s=>`<tr><td><b>${esc(device(s.ua))}</b>${s.current?' <span class="chip" style="background:var(--accent-soft);color:var(--accent)">это устройство</span>':''}<br><small class="muted">IP ${esc(s.ip||'—')} · вход ${when(s.created)} · активность ${when(s.seen)}</small></td>
+  <td style="text-align:right">${s.current?'':`<button class="btn ghost small" data-sid="${esc(s.id)}">Завершить</button>`}</td></tr>`).join('')}</tbody></table>
+  ${list.length>1?'<div class="row mt"><button class="btn danger small" id="allOut">Выйти на всех других устройствах</button></div>':''}`;
+ box.querySelectorAll('[data-sid]').forEach(b=>b.onclick=async()=>{await api('/api/sessions/revoke',{id:b.dataset.sid});devices()});
+ const all=box.querySelector('#allOut');if(all)all.onclick=async()=>{await api('/api/sessions/revoke',{all:true});devices()}}
 
 async function users(){
  const p=page(`<h1>Пользователи</h1><p class="muted">Кто имеет доступ к кабинету. Новые люди регистрируются сами на <code>/register</code> и ждут здесь, пока ты не выберешь им роль. Удалённый человек сразу теряет вход, его фиды переходят тебе.</p>
@@ -183,16 +224,18 @@ async function users(){
    n.className='note ok mt';n.innerHTML=r.link?(r.sent?'Добавили и отправили приглашение на почту.':'Добавили. Почта не подключена, передай ссылку сам: <code>'+esc(r.link)+'</code>'):'Добавили. Передай почту и пароль человеку.';n.hidden=false;load()}
   catch(x){n.className='note err mt';n.textContent=x.message;n.hidden=false}};
  async function load(){const list=await api('/api/users');$('ul').innerHTML=list.map(u=>`<tr data-id="${u.id}" class="${u.role==='pending'?'pending':''}">
-   <td><div class="who"><span class="ava" data-ava></span><div><b>${esc(fullName(u))}</b><small>${esc(u.email)}</small></div></div></td>
+   <td><div class="who"><span class="ava" data-ava></span><div><b>${esc(fullName(u))}</b><small>${esc(u.email)}${u.twofa?' · 2FA':''}</small></div></div></td>
    <td><select data-role ${u.id===me.id?'disabled title="Свою роль поменять нельзя"':''}>${Object.entries(ROLE).map(([k,v])=>`<option value="${k}" ${k===u.role?'selected':''}>${v}</option>`).join('')}</select></td>
    <td>${u.role==='admin'?'<span class="chip role-admin">все фиды</span>':`<div class="chips">${u.grants.map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="muted">—</span>'}</div>`}</td>
-   <td><div class="acts"><button class="btn ghost small" data-pass>Задать пароль</button><button class="btn ghost small" data-link>Ссылка сброса</button>${u.id===me.id?'':'<button class="btn danger small" data-del>Удалить</button>'}</div></td></tr>`).join('');
+   <td><div class="acts"><button class="btn ghost small" data-pass>Задать пароль</button><button class="btn ghost small" data-link>Ссылка сброса</button>${u.twofa?'<button class="btn ghost small" data-tfa>Сбросить 2FA</button>':''}${u.id===me.id?'':'<button class="btn danger small" data-del>Удалить</button>'}</div></td></tr>`).join('');
   $('ul').querySelectorAll('tr').forEach((tr,i)=>{const u=list[i];ava(tr.querySelector('[data-ava]'),u);
    tr.querySelector('[data-role]').onchange=async e=>{try{await api(`/api/users/${u.id}/role`,{role:e.target.value});load()}catch(x){alert(x.message);load()}};
    tr.querySelector('[data-pass]').onclick=()=>dialog(`<h3>Новый пароль</h3><p class="muted">Для ${esc(u.email)}. Он выйдет на всех устройствах.</p><input name="p" type="text" minlength="8" required autocomplete="off" placeholder="8+ символов, Aa и цифра"><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no" formnovalidate>Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
      f=>api(`/api/users/${u.id}/password`,{password:f.p.value}));
    tr.querySelector('[data-link]').onclick=async()=>{try{const r=await api(`/api/users/${u.id}/link`,{});
      dialog(`<h3>Ссылка для сброса</h3><p class="muted">${r.sent?'Отправили на '+esc(u.email)+'. ':'Почта не подключена, передай ссылку сам. '}Действует 3 дня.</p><code>${esc(r.link)}</code><div class="row"><button class="btn" value="no">Готово</button></div>`)}catch(x){alert(x.message)}};
+   const tfa=tr.querySelector('[data-tfa]');if(tfa)tfa.onclick=()=>dialog(`<h3>Сбросить двухфакторный вход?</h3><p class="muted">Для ${esc(u.email)}: например, потерян телефон и запасные коды. Человек войдёт по паролю и включит 2FA заново.</p><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no">Отмена</button><button class="btn" value="ok">Сбросить</button></div>`,
+     ()=>api(`/api/users/${u.id}/reset2fa`,{})).then(ok=>ok&&load());
    const del=tr.querySelector('[data-del]');if(del)del.onclick=()=>dialog(`<h3>Удалить ${esc(fullName(u))}?</h3><p class="muted">Вход для ${esc(u.email)} пропадёт сразу. Фиды останутся и перейдут тебе. Отменить нельзя.</p><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no">Отмена</button><button class="btn danger" value="ok">Удалить</button></div>`,
      ()=>api(`/api/users/${u.id}/delete`,{})).then(ok=>ok&&load())})}
  load()}

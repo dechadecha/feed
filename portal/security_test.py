@@ -141,7 +141,58 @@ def local(admin_email, admin_pw):
     # уборка
     req(f'/api/users/{uid}/delete', {}, jar=admin)
 
-    # 8. перебор паролей
+    # 8. двухфакторный вход и устройства (на отдельном пользователе)
+    import base64, hashlib as hl, hmac as hm, struct, time
+    def code_for(secret, shift=0):
+        key = base64.b32decode(secret + '=' * (-len(secret) % 8))
+        h = hm.new(key, struct.pack('>Q', int(time.time()) // 30 + shift), hl.sha1).digest()
+        o = h[-1] & 15
+        return '%06d' % ((struct.unpack('>I', h[o:o + 4])[0] & 0x7fffffff) % 1000000)
+    email2, pw2 = f'tfa{tag}@test.localhost', 'Aa123456'
+    code, body, _ = req('/api/users/create', {'email': email2, 'password': pw2, 'role': 'viewer'}, jar=admin)
+    uid2 = json.loads(body).get('id')
+    u = CookieJar()
+    req('/api/login', {'email': email2, 'password': pw2}, jar=u)
+    other = CookieJar()
+    req('/api/login', {'email': email2, 'password': pw2}, jar=other)
+    code, body, _ = req('/api/sessions', jar=u)
+    lst = json.loads(body)
+    check('список устройств: 2 сессии, текущая отмечена', len(lst) == 2 and sum(x['current'] for x in lst) == 1, body[:120])
+    code, body, _ = req('/api/2fa/setup', {}, jar=u)
+    secret = json.loads(body)['secret']
+    code, _, _ = req('/api/2fa/enable', {'code': '000000'}, jar=u)
+    check('2FA: неверный код не включает', code == 400, code)
+    code, body, _ = req('/api/2fa/enable', {'code': code_for(secret)}, jar=u)
+    recovery = json.loads(body).get('recovery') or []
+    check('2FA включается, выдано 8 запасных кодов', code == 200 and len(recovery) == 8, code)
+    code, _, _ = req('/api/me', jar=other)
+    check('включение 2FA выкидывает другие устройства', code == 401, code)
+    code, body, _ = req('/api/login', {'email': email2, 'password': pw2}, jar=CookieJar())
+    check('вход без кода не даёт сессию', code == 200 and json.loads(body).get('need_code') and 'id' not in json.loads(body), body[:80])
+    code, _, _ = req('/api/login', {'email': email2, 'password': pw2, 'code': '123456'})
+    check('вход с неверным кодом не пускает', code == 401, code)
+    code, _, _ = req('/api/login', {'email': email2, 'password': 'Wrong1aa', 'code': code_for(secret)})
+    check('верный код без верного пароля не пускает', code == 401, code)
+    j3 = CookieJar()
+    code, _, _ = req('/api/login', {'email': email2, 'password': pw2, 'code': recovery[0]}, jar=j3)
+    check('запасной код пускает', code == 200 and j3, code)
+    code, _, _ = req('/api/login', {'email': email2, 'password': pw2, 'code': recovery[0]})
+    check('запасной код второй раз не срабатывает', code == 401, code)
+    code, body, _ = req('/api/sessions', jar=u)
+    sid = next(x['id'] for x in json.loads(body) if not x['current'])
+    code, _, _ = req('/api/sessions/revoke', {'id': sid}, jar=CookieJar())
+    check('чужую сессию без входа не завершить', code == 401, code)
+    req('/api/sessions/revoke', {'id': sid}, jar=u)
+    code, _, _ = req('/api/me', jar=j3)
+    check('завершённая сессия больше не работает', code == 401, code)
+    code, _, _ = req(f'/api/users/{uid2}/reset2fa', {}, jar=u)
+    check('не-админ не может сбросить 2FA', code == 403, code)
+    code, _, _ = req(f'/api/users/{uid2}/reset2fa', {}, jar=admin)
+    code2, body, _ = req('/api/login', {'email': email2, 'password': pw2}, jar=CookieJar())
+    check('админ сбросил 2FA: вход снова по паролю', code == 200 and 'need_code' not in json.loads(body), body[:80])
+    req(f'/api/users/{uid2}/delete', {}, jar=admin)
+
+    # 9. перебор паролей
     codes = [req('/api/login', {'email': f'brute{tag}@test.localhost', 'password': f'Wrong{i}aa'})[0] for i in range(10)]
     check('перебор пароля упирается в 429', 429 in codes, codes)
 

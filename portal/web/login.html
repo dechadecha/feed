@@ -40,6 +40,8 @@ input.bad:focus{box-shadow:0 0 0 3px var(--err-soft)}
     <h1>Вход</h1><p class="muted">Кабинет команды: фиды, карта, конкурентный анализ.</p>
     <label for="email">Почта</label><input id="email" type="email" autocomplete="username" required aria-describedby="email-h"><div class="hint" id="email-h"></div>
     <label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password" required>
+    <div id="codeBox" hidden><label for="code">Код из приложения</label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="11" placeholder="123456">
+    <div class="hint">Шесть цифр из Яндекс Ключа или Google Authenticator. Потерял телефон — введи запасной код.</div></div>
     <button class="btn">Войти</button>
     <div style="display:flex;justify-content:space-between;gap:12px"><button type="button" class="link" id="toForgot">Забыли пароль?</button><a class="link" href="/register">Регистрация</a></div>
     <div class="note err" id="err" role="alert" hidden></div>
@@ -85,8 +87,11 @@ function drawRules(){rules.querySelectorAll('li').forEach(li=>li.classList.toggl
 rp.addEventListener('focus',()=>{rules.hidden=false;drawRules()});rp.addEventListener('input',drawRules);
 rp.addEventListener('blur',()=>{if(!rp.value||Object.values(RULES).every(f=>f(rp.value)))rules.hidden=true});
 $('login').onsubmit=async e=>{e.preventDefault();$('err').hidden=true;if(!valid(fLogin))return;const b=e.submitter;b.disabled=true;
- try{await post('/api/login',{email:$('email').value.trim(),password:$('password').value});location.href=safeNext}
- catch(x){$('err').textContent=x.message;$('err').hidden=false;b.disabled=false}};
+ try{const body={email:$('email').value.trim(),password:$('password').value};if(!$('codeBox').hidden)body.code=$('code').value.trim();
+  const r=await post('/api/login',body);
+  if(r.need_code){$('codeBox').hidden=false;$('code').focus();b.disabled=false;return}
+  location.href=safeNext}
+ catch(x){$('err').textContent=x.message;$('err').hidden=false;b.disabled=false;if(!$('codeBox').hidden){$('code').value='';$('code').focus()}}};
 if(location.pathname==='/register'){$('login').hidden=true;$('register').hidden=false;document.title='Регистрация · Feed Platform'}
 $('register').onsubmit=async e=>{e.preventDefault();$('rerr').hidden=true;if(!valid(fReg)){if(checks.pass(rp.value)){rules.hidden=false;drawRules()}return}const b=e.submitter;b.disabled=true;
  try{await post('/api/register',{name:$('rn').value.trim(),surname:$('rs').value.trim(),email:$('remail').value.trim(),password:$('rp').value});location.href='/app/'}
