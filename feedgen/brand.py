@@ -195,7 +195,7 @@ def centered(draw, text, f, cx, y, fill, spacing=0):
 # Слой с именем plan (прямоугольник или группа) — место планировки.
 # Тексты {комнаты} {площадь} {цена} {старая_цена} {скидка} {утп} {жк} — данные лота.
 
-TOKENS = ('комнаты', 'площадь', 'цена', 'старая_цена', 'скидка', 'утп', 'жк')
+TOKENS = ('комнаты', 'комнат', 'площадь', 'площадь_число', 'этаж', 'цена', 'старая_цена', 'скидка', 'утп', 'жк')
 PLAN_RX = re.compile(r'<(rect|g|image|path)\b[^>]*\bid="(plan[^"]*)"', re.I)
 
 
@@ -238,7 +238,8 @@ def plan_slot(text):
 def values(tpl, lot, name):
     what, area = caption(lot)
     old, new = lot.get('oldprice'), lot.get('price')
-    return {'комнаты': what, 'площадь': area, 'цена': price_text(new), 'старая_цена': price_text(old) if old else '',
+    return {'комнаты': what, 'комнат': what[:-1] if re.fullmatch(r'\d+К', what) else what, 'площадь': area, 'площадь_число': area.replace(' м²', ''),
+            'этаж': str(lot.get('floor') or '—'), 'цена': price_text(new), 'старая_цена': price_text(old) if old else '',
             'скидка': f'{round((old - new) * 100 / old)}%' if old and new and old > new else '',
             'утп': badge(tpl, lot), 'жк': name or ''}
 
