@@ -261,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, {'template': brand.save(DATA, pid, body)})
                 if path == '/api/brand/upload':
                     kind = body.get('kind')
-                    if kind not in ('render', 'logo'):
+                    if kind not in brand.EXT:
                         return self.send(400, {'error': 'что загружаем?'})
                     if body.get('remove'):
                         return self.send(200, {'template': brand.drop_asset(DATA, pid, kind)})
@@ -275,7 +275,8 @@ class Handler(BaseHTTPRequestHandler):
                     img = brand.card(tpl, Image.open(plan) if plan else None, lot, project['name'], DATA, pid)
                     return self.send(200, {'image': 'data:image/jpeg;base64,' + base64.b64encode(img).decode()})
             except (OSError, ValueError) as exc:
-                return self.send(400, {'error': f'Не получилось: {type(exc).__name__}. Нужна картинка JPG или PNG'})
+                return self.send(400, {'error': f'Не получилось: {exc if isinstance(exc, ValueError) and str(exc) == "это не SVG" else type(exc).__name__}. '
+                                                f'Нужен файл нужного типа: картинка JPG/PNG, SVG-макет или шрифт TTF/OTF'})
             m = re.fullmatch(r'/api/brand/feed/([a-z0-9\-]+)', path)
             if m and SLUG.match(m.group(1)):
                 spec_path = os.path.join(DATA, 'feeds', m.group(1) + '.json')

@@ -44,6 +44,11 @@ button:disabled{opacity:.5;cursor:default}
 .note.err{background:var(--err-soft);color:var(--err)}
 .note.ok{background:var(--accent-soft);color:var(--ink)}
 .saved{font-size:13px;color:var(--muted)}
+.seg{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 8px}
+.seg label{margin:0;display:flex;align-items:center;gap:6px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius-s);color:var(--ink);cursor:pointer}
+.seg label:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.check-list{font-size:14px;margin:8px 0 0;padding:0;list-style:none}
+.check-list li::before{content:"✓ ";color:var(--accent)}.check-list li.bad::before{content:"✕ ";color:var(--err)}
 </style>
 </head>
 <body>
@@ -60,6 +65,29 @@ button:disabled{opacity:.5;cursor:default}
     <div class="card split">
       <div>
         <h2>Шаблон креатива</h2>
+        <div class="seg" role="radiogroup" aria-label="Вид шаблона">
+          <label><input type="radio" name="mode" value="layout"> Готовая раскладка</label>
+          <label><input type="radio" name="mode" value="svg"> Свой макет из Фигмы</label>
+        </div>
+        <div id="svgBox" hidden>
+          <p class="muted" style="margin-top:12px">Нарисуй креатив в Фигме (или любом редакторе с экспортом в SVG) и экспортируй фрейм в SVG.
+          В макете нужны метки:</p>
+          <ul class="muted" style="font-size:14px;margin:0 0 8px;padding-left:18px">
+            <li>слой с именем <code>plan</code> — прямоугольник, куда встанет планировка;</li>
+            <li>тексты <code>{комнаты}</code> <code>{площадь}</code> <code>{цена}</code> <code>{старая_цена}</code> <code>{скидка}</code> <code>{утп}</code> <code>{жк}</code> — их заменят данные лота.</li>
+          </ul>
+          <p class="muted" style="font-size:13px">При экспорте в Фигме включи «Include "id" attribute» и не переводи тексты в кривые. Если шрифт фирменный — загрузи его файл ниже.</p>
+          <label>SVG-макет</label>
+          <div class="asset"><div class="thumb" id="svgThumb">нет</div>
+            <div class="acts"><button type="button" class="ghost small" data-pick="svg">Загрузить</button>
+            <button type="button" class="ghost small" data-drop="svg" hidden>Убрать</button></div></div>
+          <div id="svgCheck"></div>
+          <label>Шрифт макета <span class="muted">— TTF или OTF</span></label>
+          <div class="asset"><div class="thumb" id="fontThumb">нет</div>
+            <div class="acts"><button type="button" class="ghost small" data-pick="font">Загрузить</button>
+            <button type="button" class="ghost small" data-drop="font" hidden>Убрать</button></div></div>
+        </div>
+        <div id="layoutBox">
         <label>Рендер ЖК <span class="muted">— слева, под фигурной маской</span></label>
         <div class="asset"><div class="thumb" id="renderThumb">нет</div>
           <div class="acts"><button type="button" class="ghost small" data-pick="render">Загрузить</button>
@@ -68,7 +96,7 @@ button:disabled{opacity:.5;cursor:default}
         <div class="asset"><div class="thumb" id="logoThumb">нет</div>
           <div class="acts"><button type="button" class="ghost small" data-pick="logo">Загрузить</button>
           <button type="button" class="ghost small" data-drop="logo" hidden>Убрать</button></div></div>
-        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <input type="file" id="file" hidden>
         <label for="title">Название <span class="muted">— вместо логотипа или под значком</span></label>
         <input type="text" id="title" maxlength="30">
         <label for="tagline">УТП под логотипом</label>
@@ -81,6 +109,7 @@ button:disabled{opacity:.5;cursor:default}
         <select id="font"><option value="manrope">Manrope — гротеск</option><option value="montserrat">Montserrat — геометрический</option>
           <option value="unbounded">Unbounded — широкий</option><option value="playfair">Playfair Display — антиква</option></select>
         <label class="check"><input type="checkbox" id="curve"> Дуга на краю рендера</label>
+        </div>
         <label for="badge">Второе УТП — своё у каждого лота</label>
         <select id="badge"><option value="">Нет</option><option value="finishing">Отделка: «С отделкой», «Предчистовая»</option>
           <option value="due">Срок сдачи: «Сдача 3 кв. 2027»</option><option value="discount">Скидка: «Скидка 10% · 39 180 977 ₽»</option>
@@ -107,6 +136,11 @@ button:disabled{opacity:.5;cursor:default}
 <script>
 const $ = id => document.getElementById(id);
 const FIELDS = ['title', 'tagline', 'bg', 'ink', 'font', 'curve', 'badge'];
+const ACCEPT = {render: 'image/png,image/jpeg,image/webp', logo: 'image/png,image/jpeg,image/webp,image/svg+xml',
+                svg: '.svg,image/svg+xml', font: '.ttf,.otf,font/ttf,font/otf'};
+const mode = () => (document.querySelector('[name=mode]:checked') || {}).value || 'layout';
+function showMode() { const svg = mode() === 'svg'; $('svgBox').hidden = !svg; $('layoutBox').hidden = svg; }
+document.querySelectorAll('[name=mode]').forEach(r => r.addEventListener('change', () => { showMode(); changed(); }));
 let PROJECT = '', TPL = null, dirty = false, kindToPick = '';
 
 function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(Boolean)); return e; }
@@ -118,7 +152,7 @@ async function api(path, body) {
 }
 function fail(e) { $('error').textContent = e.message; $('error').hidden = false; }
 function form() {
-  const out = {project: PROJECT};
+  const out = {project: PROJECT, mode: mode()};
   FIELDS.forEach(k => { const x = $(k); out[k] = x.type === 'checkbox' ? x.checked : x.value.trim(); });
   return out;
 }
@@ -133,6 +167,17 @@ function fill(t) {
     th.textContent = t[kind] ? '' : 'нет';
     document.querySelector(`[data-drop=${kind}]`).hidden = !t[kind];
   }
+  for (const [kind, has] of [['svg', t.svg], ['font', t.own_font]]) {
+    $(kind + 'Thumb').textContent = has ? (kind === 'svg' ? 'SVG ✓' : 'шрифт ✓') : 'нет';
+    document.querySelector(`[data-drop=${kind}]`).hidden = !has;
+  }
+  document.querySelector(`[name=mode][value=${t.mode === 'svg' ? 'svg' : 'layout'}]`).checked = true;
+  showMode();
+  const c = t.svg_check;
+  $('svgCheck').replaceChildren(...(c ? [el('ul', {className: 'check-list'},
+    el('li', {className: c.plan ? '' : 'bad', textContent: c.plan ? 'Слой plan найден' : 'Нет слоя plan — планировку некуда поставить'}),
+    el('li', {className: c.tokens.length ? '' : 'bad', textContent: c.tokens.length ? 'Метки: ' + c.tokens.map(x => '{' + x + '}').join(' ') : 'Нет ни одной метки {…} — тексты лота не подставятся'}),
+    c.outlined ? el('li', {className: 'bad', textContent: 'Тексты переведены в кривые — подставлять некуда. Экспортируй без «Outline text»'}) : null)] : []));
   dirty = false; $('savedNote').textContent = t.version ? 'Сохранено' : 'Шаблон ещё не сохранён';
 }
 
@@ -153,7 +198,7 @@ $('save').onclick = async () => {
   try { fill((await api('api/brand/save', form())).template); preview(); loadFeeds(); } catch (e) { fail(e); }
 };
 
-document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { kindToPick = b.dataset.pick; $('file').value = ''; $('file').click(); });
+document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { kindToPick = b.dataset.pick; $('file').accept = ACCEPT[kindToPick]; $('file').value = ''; $('file').click(); });
 document.querySelectorAll('[data-drop]').forEach(b => b.onclick = async () => {
   try { const keep = form(); fill((await api('api/brand/upload', {project: PROJECT, kind: b.dataset.drop, remove: true})).template); restore(keep); preview(); } catch (e) { fail(e); }
 });

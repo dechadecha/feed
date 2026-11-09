@@ -18,7 +18,8 @@ FONTS = {'manrope': 'Manrope.ttf', 'unbounded': 'Unbounded.ttf', 'montserrat': '
          'playfair': 'PlayfairDisplay.ttf'}
 W, H = 1200, 900
 DEFAULT = {'bg': '#e9e3d8', 'ink': '#1d1d1b', 'font': 'manrope', 'tagline': '', 'title': '',
-           'show_price': False, 'badge': '', 'curve': True, 'version': 0}
+           'show_price': False, 'badge': '', 'curve': True, 'mode': 'layout', 'version': 0}
+EXT = {'render': 'png', 'logo': 'png', 'svg': 'svg', 'font': 'ttf'}
 # второе УТП — своё у каждого лота, из данных сайта
 BADGES = {'': 'нет', 'finishing': 'Отделка', 'due': 'Срок сдачи', 'discount': 'Скидка', 'price': 'Цена'}
 LIVING = ('flat', 'apartment')
@@ -32,7 +33,7 @@ def folder(data):
 
 
 def asset_path(data, project, kind):
-    return os.path.join(folder(data), f'{project}-{kind}.png')
+    return os.path.join(folder(data), f'{project}-{kind}.{EXT[kind]}')
 
 
 def load(data, project):
@@ -43,6 +44,11 @@ def load(data, project):
             tpl.update(json.load(fh))
     tpl['render'] = os.path.exists(asset_path(data, project, 'render'))
     tpl['logo'] = os.path.exists(asset_path(data, project, 'logo'))
+    tpl['svg'] = os.path.exists(asset_path(data, project, 'svg'))
+    tpl['own_font'] = os.path.exists(asset_path(data, project, 'font'))
+    if tpl['svg']:
+        with open(asset_path(data, project, 'svg'), encoding='utf-8', errors='replace') as fh:
+            tpl['svg_check'] = check_svg(fh.read())
     return tpl
 
 
@@ -57,13 +63,21 @@ def clean(body):
     for key, size in (('tagline', 60), ('title', 30)):
         out[key] = re.sub(r'[\x00-\x1f]', '', str(body.get(key) or ''))[:size]
     out['badge'] = body.get('badge') if body.get('badge') in BADGES else ''
+    out['mode'] = 'svg' if body.get('mode') == 'svg' else 'layout'
     for key in ('show_price', 'curve'):
         out[key] = bool(body.get(key))
     return out
 
 
+STATE = ('render', 'logo', 'svg', 'own_font', 'svg_check')
+
+
+def stored(data, project):
+    return {k: v for k, v in load(data, project).items() if k not in STATE}
+
+
 def save(data, project, body):
-    tpl = {k: v for k, v in load(data, project).items() if k not in ('render', 'logo')}
+    tpl = stored(data, project)
     tpl.update(clean(body))
     tpl['version'] = int(tpl.get('version') or 0) + 1
     path = os.path.join(folder(data), project + '.json')
@@ -75,20 +89,36 @@ def save(data, project, body):
 
 def save_asset(data, project, kind, raw):
     """Рендер и логотип храним в PNG; рендер ужимаем, чтобы не таскать 40 Мп."""
+    if kind == 'svg':
+        text = raw.decode('utf-8')
+        if '<svg' not in text[:5000]:
+            raise ValueError('это не SVG')
+        with open(asset_path(data, project, kind), 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        return save(data, project, {**stored(data, project), 'mode': 'svg'})
+    if kind == 'font':
+        ImageFont.truetype(io.BytesIO(raw), 20)          # проверка, что это шрифт
+        with open(asset_path(data, project, kind), 'wb') as fh:
+            fh.write(raw)
+        return save(data, project, stored(data, project))
     Image.MAX_IMAGE_PIXELS = 60_000_000
+    if b'<svg' in raw[:3000]:                 # логотип в SVG — растрируем
+        import resvg_py
+        raw = bytes(resvg_py.svg_to_bytes(svg_string=raw.decode('utf-8', 'replace'), width=1200))
     img = Image.open(io.BytesIO(raw))
     img = ImageOps.exif_transpose(img).convert('RGBA')
     img.thumbnail((1600, 1600) if kind == 'render' else (900, 900), Image.LANCZOS)
     img.save(asset_path(data, project, kind), 'PNG', optimize=True)
-    tpl = {k: v for k, v in load(data, project).items() if k not in ('render', 'logo')}
-    return save(data, project, tpl)
+    return save(data, project, stored(data, project))
 
 
 def drop_asset(data, project, kind):
     path = asset_path(data, project, kind)
     if os.path.exists(path):
         os.remove(path)
-    tpl = {k: v for k, v in load(data, project).items() if k not in ('render', 'logo')}
+    tpl = stored(data, project)
+    if kind == 'svg':
+        tpl['mode'] = 'layout'
     return save(data, project, tpl)
 
 
@@ -161,8 +191,93 @@ def centered(draw, text, f, cx, y, fill, spacing=0):
     return box[3] - box[1]
 
 
+# ─── Свой макет: SVG из Фигмы или другого редактора ──────────────────────────
+# Слой с именем plan (прямоугольник или группа) — место планировки.
+# Тексты {комнаты} {площадь} {цена} {старая_цена} {скидка} {утп} {жк} — данные лота.
+
+TOKENS = ('комнаты', 'площадь', 'цена', 'старая_цена', 'скидка', 'утп', 'жк')
+PLAN_RX = re.compile(r'<(rect|g|image|path)\b[^>]*\bid="(plan[^"]*)"', re.I)
+
+
+def check_svg(text):
+    return {'plan': bool(PLAN_RX.search(text)), 'tokens': [t for t in TOKENS if '{' + t + '}' in text],
+            'outlined': '<text' not in text}
+
+
+def num(attrs, name):
+    m = re.search(r'\s' + name + r'="([\d.\-]+)', attrs)
+    return float(m.group(1)) if m else 0.0
+
+
+def plan_slot(text):
+    """Слой plan: кусок разметки и его прямоугольник (x, y, ширина, высота)."""
+    m = PLAN_RX.search(text)
+    if not m:
+        return None
+    start, tag = m.start(), m.group(1).lower()
+    open_end = text.index('>', m.end()) + 1
+    selfclosed = text[open_end - 2] == '/'
+    if tag == 'g' and not selfclosed:
+        depth, end = 1, len(text)
+        for t in re.finditer(r'<(/?)g\b[^>]*?(/?)>', text[open_end:]):
+            if t.group(2):
+                continue
+            depth += -1 if t.group(1) else 1
+            if depth == 0:
+                end = open_end + t.end()
+                break
+        block = text[start:end]
+        inner = re.search(r'<rect\b[^>]*>', block)
+        attrs = inner.group(0) if inner else text[start:open_end]
+    else:
+        end = open_end if selfclosed else text.index('>', text.index('</' + m.group(1), open_end)) + 1
+        block = attrs = text[start:end]
+    return block, num(attrs, 'x'), num(attrs, 'y'), num(attrs, 'width'), num(attrs, 'height')
+
+
+def values(tpl, lot, name):
+    what, area = caption(lot)
+    old, new = lot.get('oldprice'), lot.get('price')
+    return {'комнаты': what, 'площадь': area, 'цена': price_text(new), 'старая_цена': price_text(old) if old else '',
+            'скидка': f'{round((old - new) * 100 / old)}%' if old and new and old > new else '',
+            'утп': badge(tpl, lot), 'жк': name or ''}
+
+
+def svg_card(tpl, plan, lot, name, data, project):
+    import base64
+    import resvg_py
+    from xml.sax.saxutils import escape
+    with open(asset_path(data, project, 'svg'), encoding='utf-8') as fh:
+        text = fh.read()
+    # чужие файлы и адреса макету не нужны: оставляем только встроенные картинки
+    text = re.sub(r'(xlink:href|href)="(?!data:|#)[^"]*"', r'\1="#"', text)
+    slot = plan_slot(text)
+    if slot and plan is not None:
+        block, x, y, w, h = slot
+        buf = io.BytesIO()
+        trim(plan.convert('RGB')).save(buf, 'JPEG', quality=90)
+        href = 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()
+        text = text.replace(block, f'<image x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid meet" '
+                                   f'style="mix-blend-mode:multiply" href="{href}"/>', 1)
+    for key, value in values(tpl, lot, name).items():
+        text = text.replace('{' + key + '}', escape(value))
+    fonts = [os.path.join(HERE, 'fonts', f) for f in FONTS.values()]
+    if os.path.exists(asset_path(data, project, 'font')):
+        fonts.insert(0, asset_path(data, project, 'font'))
+    empty = os.path.join(folder(data), 'none')     # пустая папка: макет не может подтянуть локальные файлы
+    os.makedirs(empty, exist_ok=True)
+    png = bytes(resvg_py.svg_to_bytes(svg_string=text, width=W, background='white', font_files=fonts,
+                                      resources_dir=empty))
+    img = Image.open(io.BytesIO(png)).convert('RGB')
+    buf = io.BytesIO()
+    img.save(buf, 'JPEG', quality=90, optimize=True)
+    return buf.getvalue()
+
+
 def card(tpl, plan, lot, name, data=None, project=None):
     """plan — картинка планировки (PIL), lot — поля лота. Возвращает JPEG."""
+    if tpl.get('mode') == 'svg' and data and project and os.path.exists(asset_path(data, project, 'svg')):
+        return svg_card(tpl, plan, lot, name, data, project)
     bg, ink = rgb(tpl.get('bg') or DEFAULT['bg']), rgb(tpl.get('ink') or DEFAULT['ink'])
     canvas = Image.new('RGB', (W, H), bg)
     render = logo = None
@@ -209,6 +324,9 @@ def card(tpl, plan, lot, name, data=None, project=None):
     # подпись внизу: «2К | 35.8 м²», под ней этаж и цена
     what, area = caption(lot)
     extra = badge(tpl, lot)
+    probe = font(tpl, 40)
+    if '₽' in extra and probe.getmask('₽').getbbox() == probe.getmask('\U0010ffff').getbbox():
+        extra = extra.replace('₽', 'руб.')        # в шрифте нет знака рубля — не рисуем квадратик
     big = font(tpl, 58, 500)
     small = font(tpl, 28, 500)
     bottom = H - 60 - (44 if extra else 0)
