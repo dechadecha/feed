@@ -96,12 +96,13 @@ code{font-size:13px;word-break:break-all;background:var(--surface-2);padding:2px
       <div class="sub"><a class="item" href="#feedgen/feeds"><span>Мои фиды</span></a><a class="item" href="#feedgen/create" id="navCreate"><span>Создать фид</span></a></div></div>
     <a class="item" href="#map" title="Карта проектов"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg><span>Карта проектов</span></a>
     <div class="group">Другие сервисы</div>
-    <a class="item" href="#analysis" title="Конкурентный анализ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5-5"/></svg><span>Конкурентный анализ</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+    <a class="item" id="analysisLink" href="#" target="_blank" rel="noopener" title="Конкурентный анализ" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5-5"/></svg><span>Конкурентный анализ</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
     <a class="item" href="https://lot-monitor.advelop-data.ru/" target="_blank" rel="noopener" title="Лот-монитор"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-5 4 4 8-8"/><path d="M15 8h5v5"/></svg><span>Лот-монитор</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
     <a class="item" href="https://needfeed.ru/" target="_blank" rel="noopener" title="NeedFeed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/></svg><span>NeedFeed</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
     <div id="adminNav" hidden>
       <div class="group">Админка</div>
       <a class="item" href="#admin/feeds" title="Все фиды"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>Фиды</span></a>
+      <a class="item" href="#admin/settings" title="Настройки"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Настройки</span></a>
       <a class="item" href="#admin/users" title="Пользователи"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/></svg><span>Пользователи</span></a>
     </div>
   </nav>
@@ -149,7 +150,7 @@ function feedFrame(view){const key='feedgen-'+view,had=!!frames[key];frame(key,'
 const routes={
  'feedgen/feeds':()=>feedFrame('feeds'),'feedgen/create':()=>feedFrame('create'),feedgen:()=>location.replace('#feedgen/feeds'),
  map:()=>frame('map','/map/'),
- analysis:analysis,profile:profile,'admin/users':users,'admin/feeds':feedsAdmin};
+ 'admin/settings':settings,profile:profile,'admin/users':users,'admin/feeds':feedsAdmin};
 function route(){const k=location.hash.slice(1)||'feedgen/feeds',fn=routes[k]||routes['feedgen/feeds'];
  document.querySelectorAll('#nav .sub .item, #nav > .item, #adminNav .item, .me').forEach(a=>a.getAttribute('href')==='#'+k?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
  const inFeed=k.startsWith('feedgen');if(inFeed)$('feedFold').classList.add('open');
@@ -157,13 +158,16 @@ function route(){const k=location.hash.slice(1)||'feedgen/feeds',fn=routes[k]||r
  if((k.startsWith('admin')&&me.role!=='admin'))return location.hash='#feedgen';fn()}
 addEventListener('hashchange',route);
 
-function analysis(){const url=me.analysis_url;
- const p=page(`<h1>Конкурентный анализ</h1><p class="muted">Ведём в общей таблице Google: кто рекламируется рядом, с какими офферами и ставками.</p>
- <div class="cards"><div class="card">${url?`<div class="row"><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Открыть таблицу</a><span class="muted">Откроется в новой вкладке</span></div>`
- :`<p class="muted" style="margin:0">Ссылку на таблицу ещё не добавили.${me.role==='admin'?' Добавь её ниже.':' Напиши администратору.'}</p>`}</div>
- ${me.role==='admin'?`<form class="card" id="set"><h2>Ссылка на таблицу</h2><div class="row"><input id="aurl" type="url" placeholder="https://docs.google.com/spreadsheets/…" value="${esc(url)}"><button class="btn">Сохранить</button></div><div class="note" hidden></div></form>`:''}</div>`);
- const f=p.querySelector('#set');if(f)f.onsubmit=async e=>{e.preventDefault();const n=f.querySelector('.note');
-  try{await api('/api/settings',{analysis_url:$('aurl').value.trim()});me.analysis_url=$('aurl').value.trim();analysis()}catch(x){n.className='note err';n.textContent=x.message;n.hidden=false}}}
+function drawAnalysis(){const a=$('analysisLink');a.hidden=!me.analysis_url;a.href=me.analysis_url||'#'}
+
+// настройки портала: только админ
+function settings(){
+ const p=page(`<h1>Настройки</h1><p class="muted">Общие настройки кабинета. Видны и меняются только админами.</p>
+ <div class="cards"><form class="card" id="set"><h2>Конкурентный анализ</h2><p class="muted" style="margin:0 0 12px;font-size:14px">Ссылка на Google-таблицу. Пункт в меню открывает её в новой вкладке; без ссылки пункт скрыт.</p>
+  <div class="row"><input id="aurl" type="url" placeholder="https://docs.google.com/spreadsheets/…" value="${esc(me.analysis_url)}"><button class="btn">Сохранить</button></div><div class="note mt" hidden></div></form></div>`);
+ const f=p.querySelector('#set');f.onsubmit=async e=>{e.preventDefault();const n=f.querySelector('.note');
+  try{await api('/api/settings',{analysis_url:$('aurl').value.trim()});me.analysis_url=$('aurl').value.trim();drawAnalysis();n.className='note ok mt';n.textContent='Сохранено'}
+  catch(x){n.className='note err mt';n.textContent=x.message}n.hidden=false}}
 
 function profile(){
  const p=page(`<h1>Профиль</h1><p class="muted">${esc(me.email)} · ${ROLE[me.role]}</p>
@@ -288,8 +292,7 @@ async function feedsAdmin(){
  if(me.role==='pending'){$('nav').hidden=true;
   page(`<h1>Почти готово</h1><p class="muted">Ты зарегистрирован как ${esc(me.email)}. Админ откроет доступ к сервисам, после этого обнови страницу.</p><div class="card"><p style="margin:0">Пока можно заполнить <a href="#profile">профиль</a>: имя и фото увидят коллеги.</p></div>`);
   addEventListener('hashchange',()=>location.hash==='#profile'?profile():null);if(location.hash==='#profile')profile();return}
- // конкурентный анализ — внешняя таблица: открываем сразу, если ссылка есть
- document.querySelector('[href="#analysis"]').addEventListener('click',e=>{if(me.analysis_url&&me.role!=='admin'){e.preventDefault();open(me.analysis_url,'_blank','noopener')}});
+ drawAnalysis();
  route()})();
 </script>
 </body>
