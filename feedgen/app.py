@@ -281,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
                 project = next((p for p in projects() if p['id'] == str(body.get('project') or '')), None)
             if not project or not can_use_project(user, project):
                 return self.send(400, {'error': 'Выбери проект, в который положить фид'})
-            json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids')},
+            json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids', 'kinds')},
                        'owner': user['id'], 'project': project['id']},
                           fh, ensure_ascii=False)
             return self.send(200, {'job': start(['create', draft, opts])})

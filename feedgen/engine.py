@@ -598,6 +598,33 @@ def lot_url(template, flat):
     return re.sub(r'\{([^{}]+)\}', sub, template)
 
 
+# Тип лота по полям записи и ссылке. Сначала поля-типы («type», «category»…), потом название и ссылка:
+# так «квартира с паркингом» в названии не станет машиноместом, если в типе написано «квартира».
+KIND_RX = [
+    ('parking', re.compile(r'машино.?мест|парковочн|паркинг|parking|garage|мотомест', re.I)),
+    ('storage', re.compile(r'кладов|келлер|storage|storeroom|хозблок|хоз\.?\s*помещ', re.I)),
+    ('commercial', re.compile(r'коммерч|commercial|офис|office|ритейл|retail|торгов|псн\b|нежил|свободного назначения', re.I)),
+    ('apartment', re.compile(r'апартамент|apartment|\bapart\b', re.I)),
+]
+FLAT_RX = re.compile(r'квартир|flat|студи|studio|кв\.|room', re.I)
+KIND_KEYS = re.compile(r'type|kind|categ|tip|vid|object|purpose|class|naznach|назнач|вид|тип', re.I)
+
+
+def lot_kind(f, url):
+    typed = ' '.join(str(v) for k, v in f.items() if KIND_KEYS.search(k) and isinstance(v, (str, int)))
+    for kind, rx in KIND_RX:
+        if rx.search(typed):
+            return kind
+    if FLAT_RX.search(typed):
+        return 'flat'
+    rest = ' '.join(str(v) for k, v in f.items() if re.search(r'name|title|slug|url|href|назв', k, re.I)
+                    and isinstance(v, str))
+    for kind, rx in KIND_RX:
+        if rx.search(f'{rest} {url}'):
+            return kind
+    return 'flat'
+
+
 def to_lots(spec, records):
     m, site = spec['map'], spec['source']['url']
     flt = spec.get('filter')
@@ -618,8 +645,11 @@ def to_lots(spec, records):
         old = to_num(f.get(m['oldprice'])) if m.get('oldprice') else None
         url = urllib.parse.urljoin(site, lot_url(spec['url_template'], f))
         plan = text_value_url(f.get(m['plan'])) if m.get('plan') else None
+        kind = lot_kind(f, url)
+        if spec.get('kinds') and kind not in spec['kinds']:
+            continue
         lots.append({
-            'id': oid, 'url': url, 'rooms': rooms, 'area': f'{area:g}', 'price': price,
+            'id': oid, 'url': url, 'kind': kind, 'rooms': rooms if kind in ('flat', 'apartment') else None, 'area': f'{area:g}', 'price': price,
             'oldprice': old if old and old > price else None,
             'floor': text_value(f.get(m['floor'])) if m.get('floor') else None,
             'floors_total': text_value(f.get(m['floors_total'])) if m.get('floors_total') else None,
@@ -705,17 +735,23 @@ class Images:
 # ─── XML ─────────────────────────────────────────────────────────────────────
 
 def kind(lot):
-    r = lot['rooms']
-    if r is None:
-        return 'Квартира'
-    return 'Студия' if r == 0 else f'{r}-комнатная квартира'
+    return formats.kind(lot)          # одно название типа на все форматы
+
+
+# категории YML: квартиры по комнатности, остальные типы — своей категорией
+OTHER_CATS = {'apartment': (300, 'Апартаменты'), 'parking': (400, 'Машиноместа'), 'storage': (500, 'Кладовые'),
+              'commercial': (600, 'Коммерческие помещения')}
 
 
 def cat_id(lot):
+    if lot.get('kind') in OTHER_CATS:
+        return OTHER_CATS[lot['kind']][0]
     return 199 if lot['rooms'] is None else 100 + lot['rooms']
 
 
 def cat_name(lot):
+    if lot.get('kind') in OTHER_CATS:
+        return OTHER_CATS[lot['kind']][1]
     r = lot['rooms']
     if r is None:
         return 'Другие квартиры'
@@ -812,7 +848,7 @@ def feed_xml(spec, lots, pics):
       <currency id="RUR" rate="1"/>
     </currencies>
     <categories>
-      <category id="1">Квартиры</category>
+      <category id="1">Недвижимость</category>
 {cats_xml}
     </categories>
     <offers>
@@ -821,7 +857,7 @@ def feed_xml(spec, lots, pics):
     <collections>
       <collection id="all">
         <url>{escape(site)}</url>{cover_xml}
-        <name>{escape(f'Квартиры в ЖК «{name}»')}</name>
+        <name>{escape(f'{"Квартиры" if all((l.get("kind") or "flat") == "flat" for l in lots) else "Недвижимость"} в ЖК «{name}»')}</name>
         <description>{escape(f'От {low:.1f} млн ₽.')}</description>
       </collection>
     </collections>
@@ -995,6 +1031,7 @@ def analyze(url):
     save_json(os.path.join(DATA, 'drafts', draft_id + '.json'), draft)
     return {'draft': draft_id, 'name': draft['name'], 'count': len(lots),
             'total': len(records), 'source': source['kind'], 'map': mapping,
+            'kinds': {k: n for k in formats.KINDS if (n := sum(1 for l in lots if l['kind'] == k))},
             'url_template': template, 'url_confirmed': confirmed, 'warnings': warnings,
             'groups': groups,
             'hints': hints,
@@ -1103,6 +1140,7 @@ def create(draft_id, options):
     spec['name'] = re.sub(r'^ЖК\s+', '', spec['name'], flags=re.I) or spec['name']
     spec['outputs'] = [f for f in options.get('outputs') or ['yml'] if f in formats.FILES] or ['yml']
     spec['csv'] = bool(options.get('csv'))
+    spec['kinds'] = [k for k in options.get('kinds') or ['flat', 'apartment'] if k in formats.KINDS] or ['flat']
     spec['params'] = {**formats.DEFAULTS, **{k: str(v).strip()[:300] for k, v in (options.get('params') or {}).items() if v}}
     spec['ids'] = options.get('ids') or {}
     spec['owner'] = str(options.get('owner') or '')

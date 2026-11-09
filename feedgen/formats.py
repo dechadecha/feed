@@ -35,16 +35,35 @@ NEED = {
 }
 IDS = {'direct_realty': 'yandex', 'realty': 'yandex', 'cian': 'cian', 'avito': 'avito'}
 
+# Типы лотов. Квартиры и апартаменты принимают все площадки; остальное — только где формат описан
+# в справке: Яндекс Недвижимость (гаражи и коммерция), Директ YRL (гаражи), YML — всё.
+# Циан и Авито для машиномест, кладовых и коммерции — отдельные шаблоны: пока туда только жильё.
+KINDS = {'flat': 'Квартиры', 'apartment': 'Апартаменты', 'parking': 'Машиноместа', 'storage': 'Кладовые',
+         'commercial': 'Коммерция'}
+SUPPORTS = {'yml': set(KINDS), 'direct_yrl': {'flat', 'apartment', 'parking'}, 'direct_realty': {'flat'},
+            'realty': {'flat', 'apartment', 'parking', 'commercial'}, 'cian': {'flat', 'apartment'},
+            'avito': {'flat', 'apartment'}}
+
 DEFAULTS = {'seller': 'застройщик', 'deal_status': 'продажа от застройщика', 'sale_type': 'fz214',
             'house_type': 'Монолитный', 'decoration': 'Чистовая', 'rights': 'Застройщик',
             'state': 'unfinished'}
 
 
 def kind(lot):
+    k = lot.get('kind') or 'flat'
+    if k == 'parking':
+        return 'Машиноместо'
+    if k == 'storage':
+        return 'Кладовая'
+    if k == 'commercial':
+        return 'Коммерческое помещение'
+    word = 'апартаменты' if k == 'apartment' else 'квартира'
     r = lot['rooms']
     if r is None:
-        return 'Квартира'
-    return 'Студия' if r == 0 else f'{r}-комнатная квартира'
+        return word.capitalize()
+    if r == 0:
+        return 'Студия' if k == 'flat' else 'Апартаменты-студия'
+    return f'{r}-комнатная {word}' if k == 'flat' else f'{r}-комнатные апартаменты'
 
 
 def title(lot, name):
@@ -132,10 +151,16 @@ def yrl_offer(spec, lot, pic, mode):
     now = datetime.now(MSK)
     meta = mode == 'direct_realty'
     q, year = due_parts(lot, p)
+    k = lot.get('kind') or 'flat'
+    living = k in ('flat', 'apartment')
     r = [tag('type', 'продажа')]
-    if not meta:
+    if not meta and living:
         r.append(tag('property-type', 'жилая'))
-    r.append(tag('category', 'квартира'))
+    r.append(tag('category', 'квартира' if living else 'гараж' if k == 'parking' else 'коммерческая'))
+    if k == 'parking':
+        r.append(tag('garage-type', 'машиноместо'))
+    if k == 'commercial':
+        r.append(tag('commercial-type', p.get('commercial_type') or 'free purpose'))
     r.append(tag('url', lot['url']))
     if mode == 'realty':
         r.append(tag('creation-date', f'{spec.get("created", f"{now:%Y-%m-%d %H:%M}").replace(" ", "T")}:00+03:00'))
@@ -168,27 +193,36 @@ def yrl_offer(spec, lot, pic, mode):
         r.append(f'<discount><final-price>{int(lot["price"])}</final-price>'
                  f'<end-date>{end:%Y-%m-%dT%H:%M}</end-date></discount>')
     r.append(f'<area><value>{lot["area"]}</value><unit>кв. м</unit></area>')
+    if k == 'apartment':
+        r.append(tag('apartments', '1'))
     if lot['rooms'] == 0:
         r.append(tag('studio', '1'))
     elif lot['rooms']:
         r.append(tag('rooms', lot['rooms']))
+    if k == 'parking':
+        r.append(tag('parking-type', 'подземная'))
+        r.append(tag('new-parking', '1'))
+    if k == 'commercial' and floors_of(lot, p):
+        r.append(tag('floors-total', floors_of(lot, p)))
     if int_of(lot.get('floor')) is not None:
         r.append(tag('floor', int_of(lot['floor'])))
-    if int_of(lot.get('floors_total')) is not None:
+    if int_of(lot.get('floors_total')) is not None and k != 'commercial':
         r.append(tag('floors-total', int_of(lot['floors_total'])))
     if pic:
         r.append(f'<image tag="plan">{escape(pic)}</image>')
     r.append(tag('description', description(lot, name)))
-    if not meta:
+    if not meta and living:
         r.append(tag('new-flat', '1'))
+    if not meta:
         r.append(tag('building-name', name))
+    if not meta and living:
         if year:
             r.append(tag('built-year', year))
         if q:
             r.append(tag('ready-quarter', q))
-    if mode == 'realty':
+    if mode == 'realty' and living:
         r.append(tag('building-state', state_of(q, year, p['state'])))
-    if mode != 'direct_yrl':
+    if mode != 'direct_yrl' and living:
         r.append(tag('yandex-building-id', complex_id(spec, 'yandex')))
         r.append(tag('yandex-house-id', house_id(spec, 'yandex', lot)))
     body = '\n    '.join(r)
@@ -235,7 +269,7 @@ def cian_object(spec, lot, pic):
          tag('Address', ', '.join(x for x in (p.get('city'), p['address']) if x)),
          tag('FlatRoomsCount', cian_rooms(lot)),
          f'<Phones><PhoneSchema><CountryCode>+7</CountryCode>{tag("Number", phone10(p["phone"]))}</PhoneSchema></Phones>',
-         tag('IsApartments', 'false'), tag('TotalArea', lot['area']), tag('FloorNumber', int_of(lot['floor']))]
+         tag('IsApartments', 'true' if lot.get('kind') == 'apartment' else 'false'), tag('TotalArea', lot['area']), tag('FloorNumber', int_of(lot['floor']))]
     flat = ''
     if int_of(lot.get('number')) is not None:
         flat += tag('FlatNumber', int_of(lot['number']))
@@ -277,7 +311,7 @@ def avito_ad(spec, lot, pic):
             tag('Price', int(lot['price'])), tag('MarketType', 'Новостройка'),
             tag('HouseType', p['house_type']), tag('Floor', int_of(lot['floor'])),
             tag('Floors', floors_of(lot, p)), tag('Rooms', rooms),
-            tag('Square', lot['area']), tag('Status', 'Квартира'), tag('NewDevelopmentId', obj),
+            tag('Square', lot['area']), tag('Status', 'Апартаменты' if lot.get('kind') == 'apartment' else 'Квартира'), tag('NewDevelopmentId', obj),
             tag('PropertyRights', p['rights']), tag('Decoration', decoration(lot, p)),
             tag('ContactPhone', '+7' + phone10(p['phone']))]
     if p.get('org'):
@@ -301,10 +335,10 @@ def csv_bytes(spec, lots, pics):
     и сложит всё в один столбец."""
     buf = io.StringIO(newline='')
     w = csv.writer(buf, delimiter=';', lineterminator='\r\n')
-    w.writerow(['ID', 'Ссылка', 'Картинка', 'Название', 'Цена', 'Старая цена', 'Комнат', 'Площадь',
+    w.writerow(['ID', 'Тип', 'Ссылка', 'Картинка', 'Название', 'Цена', 'Старая цена', 'Комнат', 'Площадь',
                 'Этаж', 'Этажей', 'Корпус', 'Секция', 'Номер', 'Отделка', 'Срок сдачи'])
     for l in lots:
-        w.writerow([l['id'], l['url'], pics.get(l['id']) or '', title(l, spec['name']), int(l['price']),
+        w.writerow([l['id'], KINDS.get(l.get('kind') or 'flat'), l['url'], pics.get(l['id']) or '', title(l, spec['name']), int(l['price']),
                     int(l['oldprice']) if l.get('oldprice') else '',
                     'студия' if l['rooms'] == 0 else l['rooms'] if l['rooms'] is not None else '',
                     str(l['area']).replace('.', ','), l.get('floor') or '', l.get('floors_total') or '',
@@ -317,12 +351,16 @@ def csv_bytes(spec, lots, pics):
 
 def lots_for(fmt, spec, lots, pics):
     """Лоты, которые площадка примет. Остальные пропускаем, а не ломаем весь фид."""
+    lots = [l for l in lots if (l.get('kind') or 'flat') in SUPPORTS.get(fmt, set(KINDS))]
     if fmt in ('yml', 'direct_yrl'):
         return lots
     platform = IDS[fmt]
     out = []
     p = spec['params']
     for l in lots:
+        if fmt == 'realty' and (l.get('kind') or 'flat') not in ('flat', 'apartment'):
+            out.append(l)                 # гаражи и коммерция: корпус Яндекса не обязателен
+            continue
         if fmt != 'avito' and not house_id(spec, platform, l):
             continue
         if fmt in ('cian', 'avito') and (int_of(l.get('floor')) is None or

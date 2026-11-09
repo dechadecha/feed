@@ -104,6 +104,11 @@ details.project .card.feed{margin:0 0 12px;background:var(--bg)}
     <div class="scroll"><table id="sample"></table></div>
     <p class="muted" style="margin-top:12px">Проверь пару ссылок из таблицы, прежде чем собирать.</p>
     <h2>Площадки</h2>
+    <div id="kindsBox" hidden>
+      <h2>Что выгружать</h2>
+      <div id="kinds" class="grid"></div>
+      <p class="muted" id="kindsNote" style="font-size:13px;margin:6px 0 0"></p>
+    </div>
     <div id="platforms"></div>
     <label class="check"><input type="checkbox" id="csv"> Также CSV-файл для Excel</label>
     <button id="make" style="margin-top:14px">Собрать фиды</button>
@@ -175,9 +180,35 @@ function cell(tr, value, href) {
   } else td.textContent = value ?? '—';
 }
 
+// Типы лотов: квартиры и апартаменты включены сразу, остальное по желанию.
+// Куда какой тип уходит, решает формат: остальные площадки такие лоты просто пропустят.
+const KIND_LABELS = {flat: 'Квартиры', apartment: 'Апартаменты', parking: 'Машиноместа', storage: 'Кладовые', commercial: 'Коммерция'};
+const KIND_WHERE = {apartment: 'все площадки', parking: 'Директ (YML и YRL), Яндекс Недвижимость',
+                    storage: 'только Директ YML', commercial: 'Директ YML, Яндекс Недвижимость'};
+function drawKinds(kinds) {
+  const box = $('kinds'); box.replaceChildren();
+  Object.entries(kinds).forEach(([k, n]) => {
+    const inp = el('input', {type: 'checkbox', value: k, checked: k === 'flat' || k === 'apartment'});
+    inp.onchange = noteKinds;
+    box.append(el('label', {className: 'check'}, inp, `${KIND_LABELS[k] || k} — ${n}`));
+  });
+  $('kindsBox').hidden = Object.keys(kinds).length < 2;
+  noteKinds();
+}
+function chosenKinds() { return [...$('kinds').querySelectorAll('input:checked')].map(i => i.value); }
+function noteKinds() {
+  const extra = chosenKinds().filter(k => k !== 'flat' && k !== 'apartment');
+  $('kindsNote').textContent = extra.length
+    ? extra.map(k => `${KIND_LABELS[k]}: ${KIND_WHERE[k]}`).join('. ') + '. Циан и Авито пока получают только квартиры и апартаменты.'
+    : 'Квартиры и апартаменты уходят на все отмеченные площадки.';
+}
+
 function showPreview(r) {
   draft = r.draft; groups = r.groups; found = null; missing = r.missing || {}; values = {...(r.hints || {})}; autoKeys = new Set(Object.keys(r.hints || {})); reveal = new Set(); touched = new Set(); pick = {}; manual = {};
-  $('found').textContent = `Нашла квартир: ${r.count}`;
+  const kinds = r.kinds || {flat: r.count};
+  const onlyFlats = Object.keys(kinds).length === 1 && kinds.flat;
+  $('found').textContent = onlyFlats ? `Нашла квартир: ${r.count}` : `Нашла лотов: ${r.count}`;
+  drawKinds(kinds);
   $('name').value = r.name;
   $('warnings').replaceChildren(...r.warnings.map(w => {
     const d = document.createElement('div'); d.className = 'note'; d.textContent = w; return d;
@@ -410,7 +441,7 @@ $('make').addEventListener('click', async () => {
     const value = groups && $('group').value;
     if (!$('project').value || $('project').value === '+') throw new Error('Выбери или создай проект вверху');
     const {job} = await api('api/create', {draft, project: $('project').value, name: $('name').value, group: value ? {field: groups.field, value} : null,
-      outputs: outputs(), csv: $('csv').checked, params: params(), ids: collectIds()});
+      outputs: outputs(), csv: $('csv').checked, kinds: chosenKinds().length ? chosenKinds() : ['flat', 'apartment'], params: params(), ids: collectIds()});
     await wait(job);
     busy('');
     $('preview').hidden = true;
