@@ -158,11 +158,37 @@ def too_many(con, key, limit=8, window=900):
     return n >= limit
 
 
+# --- письма: одна вёрстка на все. Таблицы и стили в атрибутах: так письмо одинаково выглядит
+# в Яндексе, Gmail, Mail.ru и Outlook. Светлый фон: тёмную тему почтовики включают сами.
+def letter(heading, paragraphs, button=None, note=None):
+    """Возвращает (текст, html). paragraphs — строки, button — (подпись, ссылка)."""
+    from html import escape
+    text = '\n\n'.join([heading, *paragraphs] + ([f'{button[0]}: {button[1]}'] if button else []) + ([note] if note else []))
+    text += '\n\n—\nFeed Platform · example.invalid\nПисьмо отправлено автоматически, отвечать на него не нужно.'
+    paras = ''.join(f'<p style="margin:0 0 14px;font-size:15px;line-height:1.55;color:#3a4152">{escape(x)}</p>' for x in paragraphs)
+    btn = (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:22px 0 6px"><tr><td style="border-radius:8px;background:#e2451b">'
+           f'<a href="{escape(button[1])}" style="display:inline-block;padding:13px 26px;font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:8px">{escape(button[0])}</a>'
+           f'</td></tr></table><p style="margin:10px 0 0;font-size:12px;line-height:1.5;color:#8a91a1">Если кнопка не нажимается, скопируй ссылку в браузер:<br>'
+           f'<a href="{escape(button[1])}" style="color:#8a91a1;word-break:break-all">{escape(button[1])}</a></p>') if button else ''
+    tail = f'<p style="margin:22px 0 0;padding:12px 14px;background:#f4f5f8;border-radius:8px;font-size:13px;line-height:1.5;color:#5d6578">{escape(note)}</p>' if note else ''
+    html = f"""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>{escape(heading)}</title></head>
+<body style="margin:0;padding:0;background:#f4f5f8;font-family:Arial,Helvetica,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f8"><tr><td align="center" style="padding:32px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">
+<tr><td style="padding:0 4px 18px;font-size:15px;font-weight:bold;color:#10131b;letter-spacing:.2px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#e2451b;margin-right:8px;vertical-align:middle"></span>Feed Platform</td></tr>
+<tr><td style="background:#ffffff;border-radius:12px;padding:32px 32px 28px;border:1px solid #e6e8ee">
+<h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#10131b">{escape(heading)}</h1>{paras}{btn}{tail}
+</td></tr>
+<tr><td style="padding:18px 4px 0;font-size:12px;line-height:1.5;color:#8a91a1">Письмо отправлено автоматически, отвечать на него не нужно.<br><a href="{SITE}" style="color:#8a91a1">example.invalid</a></td></tr>
+</table></td></tr></table></body></html>"""
+    return text, html
+
+
 def mail_ready():
     return bool(os.environ.get('POSTBOX_KEY_ID') or os.environ.get('SMTP_HOST'))
 
 
-def postbox_send(to, subject, text):
+def postbox_send(to, subject, text, html=None):
     """Yandex Cloud Postbox: API как у Amazon SES v2, запрос подписан AWS SigV4. Идёт по https,
     поэтому работает и там, где хостинг закрыл почтовые порты."""
     import datetime
@@ -173,7 +199,8 @@ def postbox_send(to, subject, text):
         'FromEmailAddress': os.environ.get('MAIL_FROM', 'Feed Platform <noreply@example.invalid>'),
         'Destination': {'ToAddresses': [to]},
         'Content': {'Simple': {'Subject': {'Data': subject, 'Charset': 'UTF-8'},
-                               'Body': {'Text': {'Data': text, 'Charset': 'UTF-8'}}}},
+                               'Body': {'Text': {'Data': text, 'Charset': 'UTF-8'},
+                                        **({'Html': {'Data': html, 'Charset': 'UTF-8'}} if html else {})}}},
     }, ensure_ascii=False).encode()
     now = datetime.datetime.now(datetime.timezone.utc)
     amz, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
@@ -194,9 +221,11 @@ def postbox_send(to, subject, text):
         return 200 <= r.status < 300
 
 
-def send_mail(to, subject, text):
+def send_mail(to, subject, text, html=None):
+    if isinstance(text, tuple):              # пришёл готовый letter(): (текст, html)
+        text, html = text
     if os.environ.get('POSTBOX_KEY_ID'):
-        return postbox_send(to, subject, text)
+        return postbox_send(to, subject, text, html)
     host = os.environ.get('SMTP_HOST')
     if not host:
         return False
@@ -204,6 +233,8 @@ def send_mail(to, subject, text):
     msg['From'] = os.environ.get('SMTP_FROM') or os.environ.get('SMTP_USER')
     msg['To'], msg['Subject'] = to, subject
     msg.set_content(text)
+    if html:
+        msg.add_alternative(html, subtype='html')
     port = int(os.environ.get('SMTP_PORT', '465'))
     cls = smtplib.SMTP_SSL if port == 465 else smtplib.SMTP
     with cls(host, port, timeout=20) as s:
@@ -441,9 +472,21 @@ class Handler(BaseHTTPRequestHandler):
                               (email, name, surname, hash_pw(body['password']), now))
             token = self.new_session(con, cur.lastrowid)
             con.commit()
-            for a in con.execute("select email from users where role='admin'"):    # админам — письмо, если почта есть
-                threading.Thread(target=lambda to=a['email']: self.quiet_mail(to, 'Feed Platform: новая регистрация',
-                                 f'{email} зарегистрировался и ждёт подтверждения: {SITE}/app/#admin/users'), daemon=True).start()
+            who = f'{name} {surname}'.strip()
+            self.later(email, 'Заявка в Feed Platform получена', letter(
+                f'{name}, заявка получена',
+                ['Ты зарегистрировался в кабинете Feed Platform. Сейчас администратор посмотрит заявку и откроет доступ '
+                 'к нужным сервисам: генератору фидов, карте проектов и другим.',
+                 'Когда доступ откроется, мы пришлём отдельное письмо. Пока можно зайти в кабинет и заполнить профиль.'],
+                ('Открыть кабинет', f'{SITE}/app/'),
+                'Если ты не регистрировался, просто проигнорируй письмо: без подтверждения админа доступа не будет.'))
+            for a in con.execute("select email from users where role='admin'"):
+                self.later(a['email'], f'Новая регистрация: {who}', letter(
+                    'Новая регистрация',
+                    [f'{who} ({email}) зарегистрировался и ждёт подтверждения.',
+                     'Выбери роль в разделе «Пользователи»: «Просмотр», «Создание и правка» или «Администратор». '
+                     'Чужих лучше сразу удалить.'],
+                    ('Открыть пользователей', f'{SITE}/app/#admin/users')))
             return self.send(200, {'ok': True}, headers=[self.cookie(token, SESSION_DAYS * 86400)])
         if path == '/api/forgot':
             email = clean_email(body.get('email'))
@@ -456,9 +499,13 @@ class Handler(BaseHTTPRequestHandler):
             u = con.execute('select * from users where email=?', (email,)).fetchone()
             if u:
                 link = reset_link(con, u['id'], hours=2)
-                threading.Thread(target=self.quiet_mail, args=(u['email'], 'Восстановление пароля Feed Platform',
-                                 f'Чтобы задать новый пароль, открой ссылку в течение двух часов:\n{link}\n\n'
-                                 'Если это был не ты, просто проигнорируй письмо.'), daemon=True).start()
+                self.later(u['email'], 'Восстановление пароля', letter(
+                    'Восстановление пароля',
+                    ['Кто-то, надеемся ты, запросил сброс пароля для кабинета Feed Platform.',
+                     'Нажми кнопку и задай новый пароль. Ссылка работает 2 часа и только один раз.'],
+                    ('Задать новый пароль', link),
+                    'Если ты не запрашивал сброс, ничего не делай: старый пароль продолжит работать. '
+                    'Если такие письма приходят часто, включи в профиле двухфакторный вход.'))
             return self.send(200, {'ok': True})      # одинаковый ответ: не выдаём, есть ли такая почта
         if path == '/api/reset':
             token = hashlib.sha256(str(body.get('token') or '').encode()).hexdigest()
@@ -470,6 +517,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': err})
             con.execute('update users set pass=? where id=?', (hash_pw(body['password']), row['user_id']))
             con.execute('delete from resets where user_id=?', (row['user_id'],))
+            target = con.execute('select email from users where id=?', (row['user_id'],)).fetchone()
+            if target:
+                self.later(target['email'], 'Пароль изменён', self.changed_letter())
             con.execute('delete from sessions where user_id=?', (row['user_id'],))
             con.commit()
             return self.send(200, {'ok': True})
@@ -533,6 +583,7 @@ class Handler(BaseHTTPRequestHandler):
             con.execute('update users set pass=? where id=?', (hash_pw(body['password']), user['id']))
             con.execute('delete from sessions where user_id=? and token<>?', (user['id'], key))
             con.commit()
+            self.later(user['email'], 'Пароль изменён', self.changed_letter())
             return self.send(200, {'ok': True})
 
         if user['role'] != 'admin':
@@ -582,6 +633,14 @@ class Handler(BaseHTTPRequestHandler):
             if target['role'] == 'admin' and role != 'admin' and admins <= 1:
                 return self.send(400, {'error': 'Должен остаться хотя бы один админ'})
             con.execute('update users set role=? where id=?', (role, uid))
+            if target['role'] == 'pending' and role != 'pending':
+                what = {'viewer': 'просмотр фидов, к которым тебе дадут доступ, и карту проектов',
+                        'editor': 'создание и правку своих фидов и карту проектов',
+                        'admin': 'все сервисы и управление пользователями'}[role]
+                self.later(target['email'], 'Доступ в Feed Platform открыт', letter(
+                    'Доступ открыт',
+                    [f'{target["name"] or "Привет"}, администратор подтвердил регистрацию.', f'Тебе доступны {what}.'],
+                    ('Войти в кабинет', f'{SITE}/app/')))
         elif action == 'password':
             err = weak(body.get('password'))
             if err:
@@ -624,11 +683,28 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, smtplib.SMTPException) as exc:
             print(f'письмо {to} не ушло: {exc}', file=sys.stderr, flush=True)
 
+    def later(self, to, subject, content):
+        """Письмо в фоне: ответ на запрос не ждёт почтовый сервис."""
+        threading.Thread(target=self.quiet_mail, args=(to, subject, content), daemon=True).start()
+
+    @staticmethod
+    def changed_letter():
+        return letter('Пароль изменён',
+                      ['Пароль от кабинета Feed Platform только что изменили. На других устройствах нужно войти заново.'],
+                      ('Открыть кабинет', f'{SITE}/app/'),
+                      'Если это был не ты, сразу восстанови пароль через «Забыли пароль?» на странице входа '
+                      'и напиши администратору.')
+
     def mail_invite(self, email, link, reset=False):
-        text = (f'Для тебя задали сброс пароля в Feed Platform. Новый пароль можно задать по ссылке (действует 3 дня):\n{link}'
-                if reset else f'Тебя пригласили в Feed Platform. Задай пароль по ссылке (действует 3 дня):\n{link}')
+        content = letter('Сброс пароля', ['Администратор запросил для тебя новый пароль в кабинете Feed Platform.',
+                                           'Нажми кнопку и задай пароль. Ссылка работает 3 дня.'], ('Задать пароль', link),
+                         'Пока ты не задашь новый пароль, старый продолжит работать.') if reset else \
+            letter('Приглашение в Feed Platform',
+                   ['Тебя пригласили в кабинет Feed Platform: генератор фидов, карта проектов и другие сервисы команды.',
+                    'Нажми кнопку, задай пароль, и можно работать. Ссылка работает 3 дня.'], ('Задать пароль и войти', link),
+                   'Если ты не ждал приглашения, просто проигнорируй письмо.')
         try:
-            return send_mail(email, 'Feed Platform: пароль', text)
+            return send_mail(email, 'Сброс пароля' if reset else 'Приглашение в Feed Platform', content)
         except (OSError, smtplib.SMTPException) as exc:
             print(f'письмо {email} не ушло: {exc}', file=sys.stderr, flush=True)
             return False
@@ -636,8 +712,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def cli(args):
     if len(args) == 2 and args[0] == 'testmail':
-        print('отправлено' if send_mail(args[1], 'Feed Platform: проверка почты',
-                                         'Это проверочное письмо портала Feed Platform. Почта работает.') else 'почта не настроена')
+        print('отправлено' if send_mail(args[1], 'Feed Platform: проверка почты', letter(
+            'Почта работает', ['Это проверочное письмо портала Feed Platform.'], ('Открыть кабинет', f'{SITE}/app/'))) else 'почта не настроена')
         return True
     if len(args) >= 2 and args[0] == 'adduser':
         email, role = args[1].lower(), (args[2] if len(args) > 2 else 'admin')
