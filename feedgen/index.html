@@ -83,11 +83,12 @@ details.project .card.feed{margin:0 0 12px;background:var(--bg)}
     <div class="proj-row"><select id="project" aria-label="Проект"></select>
       <input id="newProject" maxlength="60" placeholder="Название нового проекта, например застройщик" hidden>
       <button type="button" class="ghost" id="addProject" hidden>Создать</button></div>
-    <p class="step">2. Ссылка на сайт</p>
+    <p class="step">2. Ссылка на каталог или на фид застройщика</p>
     <form class="row" id="form">
-      <input id="url" type="url" required placeholder="https://сайт.ru/catalog/" aria-label="Адрес страницы">
+      <input id="url" type="url" required placeholder="https://сайт.ru/catalog/ или ссылка на XML-фид" aria-label="Адрес страницы или фида">
       <button id="go">Найти квартиры</button>
     </form>
+    <p class="muted" style="font-size:13px;margin:8px 0 0">Фид застройщика подходит любой: YRL Яндекса, Циан, Авито, YML или CSV-выгрузка. Из него соберутся фиды под все отмеченные площадки.</p>
     <p class="muted" id="progress" role="status" hidden style="margin:12px 0 0"></p>
     <div class="note err" id="error" hidden></div>
   </div>
@@ -587,7 +588,7 @@ async function loadFeeds() {
   $('feedsBox').hidden = create;
   $('title').textContent = create ? 'Создать фид' : 'Мои фиды';
   $('intro').textContent = create
-    ? 'Выбери проект, вставь ссылку на страницу со списком квартир, отметь площадки и получи ссылки на фиды. Они обновляются раз в сутки.'
+    ? 'Выбери проект, вставь ссылку на страницу со списком квартир или на фид застройщика, отметь площадки и получи ссылки на фиды. Они обновляются раз в сутки.'
     : ROLE === 'viewer' ? 'Фиды, к которым тебе дали доступ. Скопируй ссылку и вставь её в кабинет площадки.'
     : 'Фиды по проектам. Нажми на проект, чтобы раскрыть его фиды. Каждая ссылка есть по домену и по IP.';
   $('feedsTitle').hidden = true;

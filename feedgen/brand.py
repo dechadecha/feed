@@ -18,7 +18,10 @@ FONTS = {'manrope': 'Manrope.ttf', 'unbounded': 'Unbounded.ttf', 'montserrat': '
          'playfair': 'PlayfairDisplay.ttf'}
 W, H = 1200, 900
 DEFAULT = {'bg': '#e9e3d8', 'ink': '#1d1d1b', 'font': 'manrope', 'tagline': '', 'title': '',
-           'show_price': False, 'show_floor': False, 'curve': True, 'version': 0}
+           'show_price': False, 'badge': '', 'curve': True, 'version': 0}
+# второе УТП — своё у каждого лота, из данных сайта
+BADGES = {'': 'нет', 'finishing': 'Отделка', 'due': 'Срок сдачи', 'discount': 'Скидка', 'price': 'Цена'}
+LIVING = ('flat', 'apartment')
 COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 
 
@@ -53,7 +56,8 @@ def clean(body):
         out['font'] = body['font']
     for key, size in (('tagline', 60), ('title', 30)):
         out[key] = re.sub(r'[\x00-\x1f]', '', str(body.get(key) or ''))[:size]
-    for key in ('show_price', 'show_floor', 'curve'):
+    out['badge'] = body.get('badge') if body.get('badge') in BADGES else ''
+    for key in ('show_price', 'curve'):
         out[key] = bool(body.get(key))
     return out
 
@@ -110,6 +114,12 @@ def caption(lot):
         what = 'Кладовая'
     elif k == 'commercial':
         what = 'Помещение'
+    elif re.search(r'пентхаус|penthouse', str(lot.get('type') or ''), re.I):
+        what = 'Пентхаус'
+    elif re.search(r'дуплекс|duplex|двухуров', str(lot.get('type') or ''), re.I):
+        what = 'Дуплекс'
+    elif re.search(r'таунхаус|townhouse', str(lot.get('type') or ''), re.I):
+        what = 'Таунхаус'
     elif r == 0:
         what = 'Студия'
     elif r:
@@ -182,6 +192,8 @@ def card(tpl, plan, lot, name, data=None, project=None):
         mark = fit(logo, min(width, 440), 120)
         canvas.paste(mark, (round(cx - mark.width / 2), y), mark)
         y += mark.height + 18
+        if tpl.get('title'):                       # значок без надписи: название под ним
+            y += centered(draw, tpl['title'], font(tpl, 52, 700), cx, y, ink) + 16
     else:
         title = tpl.get('title') or name or ''
         size = 64
@@ -196,8 +208,7 @@ def card(tpl, plan, lot, name, data=None, project=None):
         y += 10
     # подпись внизу: «2К | 35.8 м²», под ней этаж и цена
     what, area = caption(lot)
-    extra = ' · '.join(x for x in (f'{lot["floor"]} этаж' if tpl.get('show_floor') and lot.get('floor') else '',
-                                   price_text(lot.get('price')) if tpl.get('show_price') else '') if x)
+    extra = badge(tpl, lot)
     big = font(tpl, 58, 500)
     small = font(tpl, 28, 500)
     bottom = H - 60 - (44 if extra else 0)
@@ -209,9 +220,14 @@ def card(tpl, plan, lot, name, data=None, project=None):
         tinted = ImageChops.multiply(p, Image.new('RGB', p.size, bg))
         canvas.paste(tinted, (round(cx - p.width / 2), round(plan_top + (plan_bottom - plan_top - p.height) / 2)))
     parts = [t for t in (what, area) if t]
-    gap = 34
-    widths = [draw.textlength(t, font=big) for t in parts]
-    total = sum(widths) + gap * 2 * (len(parts) - 1)
+    gap, size = 34, 58
+    while True:                      # длинная подпись ужимается, а не вылезает за край
+        widths = [draw.textlength(t, font=big) for t in parts]
+        total = sum(widths) + gap * 2 * (len(parts) - 1)
+        if total <= width or size <= 34:
+            break
+        size -= 4
+        big = font(tpl, size, 500)
     x = cx - total / 2
     cy = bottom - cap_h
     for i, t in enumerate(parts):
@@ -227,9 +243,37 @@ def card(tpl, plan, lot, name, data=None, project=None):
     return buf.getvalue()
 
 
+def badge(tpl, lot):
+    """Строка под подписью: отделка, срок сдачи, скидка или цена лота."""
+    kind = tpl.get('badge') or ('price' if tpl.get('show_price') else '')
+    if kind == 'price':
+        return price_text(lot.get('price'))
+    if kind == 'discount':
+        old, new = lot.get('oldprice'), lot.get('price')
+        if old and new and old > new:
+            return f'Скидка {round((old - new) * 100 / old)}% · {price_text(new)}'
+        return ''
+    if kind == 'finishing':
+        text = str(lot.get('finishing') or '').lower()
+        if re.search(r'предчист|white|вайт', text):
+            return 'Предчистовая отделка'
+        if re.search(r'без отдел|чернов|^нет', text):
+            return 'Без отделки'
+        if re.search(r'чистов|с отдел|ремонт|под ключ|^да', text):
+            return 'С отделкой'
+        return ''
+    if kind == 'due':
+        text = str(lot.get('due') or '')
+        year = re.search(r'20\d\d', text)
+        q = re.search(r'([1-4]|IV|III|II|I)\s*(?:кв|q)', text, re.I)
+        if year:
+            return 'Сдача ' + (f'{q.group(1)} кв. ' if q else '') + year.group(0)
+        return 'Дом сдан' if re.search(r'сдан|готов', text, re.I) else ''
+    return ''
+
+
 def key_of(tpl, lot, plan_name):
     """Имя файла: меняется, если поменялся шаблон, планировка или подпись."""
     what, area = caption(lot)
-    bits = [str(tpl.get('version')), plan_name, what, area, str(lot.get('floor') if tpl.get('show_floor') else ''),
-            str(int(lot['price']) if tpl.get('show_price') and lot.get('price') else '')]
+    bits = [str(tpl.get('version')), plan_name, what, area, badge(tpl, lot)]
     return 'b_' + hashlib.sha1('|'.join(bits).encode()).hexdigest()[:16] + '.jpg'

@@ -69,7 +69,7 @@ button:disabled{opacity:.5;cursor:default}
           <div class="acts"><button type="button" class="ghost small" data-pick="logo">Загрузить</button>
           <button type="button" class="ghost small" data-drop="logo" hidden>Убрать</button></div></div>
         <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
-        <label for="title">Название <span class="muted">— если нет логотипа</span></label>
+        <label for="title">Название <span class="muted">— вместо логотипа или под значком</span></label>
         <input type="text" id="title" maxlength="30">
         <label for="tagline">УТП под логотипом</label>
         <input type="text" id="tagline" maxlength="60" placeholder="5 минут до улицы Тверская">
@@ -81,8 +81,11 @@ button:disabled{opacity:.5;cursor:default}
         <select id="font"><option value="manrope">Manrope — гротеск</option><option value="montserrat">Montserrat — геометрический</option>
           <option value="unbounded">Unbounded — широкий</option><option value="playfair">Playfair Display — антиква</option></select>
         <label class="check"><input type="checkbox" id="curve"> Дуга на краю рендера</label>
-        <label class="check"><input type="checkbox" id="show_floor"> Этаж в подписи</label>
-        <label class="check"><input type="checkbox" id="show_price"> Цена в подписи</label>
+        <label for="badge">Второе УТП — своё у каждого лота</label>
+        <select id="badge"><option value="">Нет</option><option value="finishing">Отделка: «С отделкой», «Предчистовая»</option>
+          <option value="due">Срок сдачи: «Сдача 3 кв. 2027»</option><option value="discount">Скидка: «Скидка 10% · 39 180 977 ₽»</option>
+          <option value="price">Цена: «39 180 977 ₽»</option></select>
+        <p class="muted" style="font-size:13px;margin:6px 0 0">Берётся из данных сайта. Если у лота этого нет, строки не будет. Креативы делаются только для квартир и апартаментов.</p>
         <div class="row"><button type="button" id="save">Сохранить шаблон</button><span class="saved" id="savedNote"></span></div>
         <div class="note err" id="error" hidden></div>
       </div>
@@ -103,7 +106,7 @@ button:disabled{opacity:.5;cursor:default}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const FIELDS = ['title', 'tagline', 'bg', 'ink', 'font', 'curve', 'show_floor', 'show_price'];
+const FIELDS = ['title', 'tagline', 'bg', 'ink', 'font', 'curve', 'badge'];
 let PROJECT = '', TPL = null, dirty = false, kindToPick = '';
 
 function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(Boolean)); return e; }
@@ -141,7 +144,7 @@ function preview() {
   }, 350);
 }
 function changed() { dirty = true; $('savedNote').textContent = 'Есть несохранённые изменения'; $('error').hidden = true; preview(); }
-FIELDS.forEach(k => $(k).addEventListener(['font', 'curve', 'show_floor', 'show_price'].includes(k) ? 'change' : 'input', changed));
+FIELDS.forEach(k => $(k).addEventListener(['font', 'curve', 'badge'].includes(k) ? 'change' : 'input', changed));
 for (const k of ['bg', 'ink']) {
   $(k + 'Pick').addEventListener('input', () => { $(k).value = $(k + 'Pick').value; changed(); });
   $(k).addEventListener('input', () => { if (/^#[0-9a-f]{6}$/i.test($(k).value)) $(k + 'Pick').value = $(k).value; });

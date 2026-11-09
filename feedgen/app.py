@@ -271,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
                     from PIL import Image
                     tpl = {**brand.load(DATA, pid), **brand.clean(body)}
                     plan = sample_plan(pid)
-                    lot = {'rooms': 2, 'area': 55.3, 'price': 39180977, 'floor': '2', 'kind': 'flat'}
+                    lot = {'rooms': 2, 'area': 55.3, 'price': 39180977, 'oldprice': 43534419, 'floor': '2', 'kind': 'flat', 'finishing': 'с отделкой', 'due': '3 кв. 2027'}
                     img = brand.card(tpl, Image.open(plan) if plan else None, lot, project['name'], DATA, pid)
                     return self.send(200, {'image': 'data:image/jpeg;base64,' + base64.b64encode(img).decode()})
             except (OSError, ValueError) as exc:

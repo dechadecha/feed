@@ -32,6 +32,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import directories
+import feedin
 import formats
 
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
@@ -42,6 +43,7 @@ UA = 'Mozilla/5.0 (compatible; feed-builder/1.0)'
 MSK = timezone(timedelta(hours=3))
 
 MAX_PAGE = 15 * 1024 * 1024
+MAX_FEED = 80 * 1024 * 1024      # материнские фиды застройщиков бывают большими
 MAX_IMAGE = 12 * 1024 * 1024
 MAX_LOTS = 3000
 MAX_FEEDS = 30
@@ -321,7 +323,14 @@ def load_api(source):
 
 
 def discover(page_url):
-    data, _, final = fetch(page_url, accept='text/html,*/*')
+    data, _, final = fetch(page_url, limit=MAX_FEED, accept='text/html,application/xml,text/csv,*/*')
+    found = from_feed(data)
+    if found:
+        fmt, recs = found
+        log(f'это фид застройщика ({feedin.FORMATS[fmt]}): {len(recs)} лотов')
+        return {'kind': 'feed', 'url': final, 'format': fmt}, recs[:MAX_LOTS], ''
+    if len(data) > MAX_PAGE:
+        raise FeedError('Страница слишком большая')
     html = text_of(data)
     log('страница получена, ищу квартиры в её коде')
     cands = html_candidates(html)
@@ -349,8 +358,23 @@ def discover(page_url):
     return best[0], best[1], html
 
 
+def from_feed(data):
+    try:
+        found = feedin.parse(data)
+    except Exception as exc:
+        raise FeedError(f'Похоже на фид, но разобрать его не удалось: {type(exc).__name__}')
+    if found and not found[1]:
+        raise FeedError(f'Фид {feedin.FORMATS[found[0]]} пустой: в нём нет ни одного лота')
+    return found
+
+
 def load_records(spec):
     source = spec['source']
+    if source['kind'] == 'feed':
+        found = from_feed(fetch(source['url'], limit=MAX_FEED, accept='application/xml,text/csv,*/*')[0])
+        if not found:
+            raise FeedError('По ссылке больше нет фида застройщика')
+        return found[1][:MAX_LOTS]
     if source['kind'] == 'api':
         return load_api(source)
     data, _, _ = fetch(source['url'], accept='text/html,*/*')
@@ -659,6 +683,7 @@ def to_lots(spec, records):
             'finishing': text_value(f.get(m['finishing'])) if m.get('finishing') else None,
             'due': due_value(f.get(m['due'])) if m.get('due') else None,
             'plan': urllib.parse.urljoin(site, plan) if plan else None,
+            'type': text_value(f.get('type')),       # «Пентхаус», «Дуплекс» — для подписи креатива
         })
     return lots
 
@@ -1000,17 +1025,23 @@ def analyze(url):
     title = (re.search(r'<title[^>]*>(.*?)</title>', html, re.S) or [None, ''])[1].strip()
     flat = [flatten(r) for r in records]
     log(f'нашла {len(flat)} записей, определяю поля')
-    mapping, project = build_map(flat, url, title)
+    if source['kind'] == 'feed':     # поля фида уже названы как надо, нейросеть не нужна
+        mapping = {f: (f if any(r.get(f) not in (None, '') for r in flat) else None) for f in FIELDS}
+        names = [r.get('complex') for r in flat if r.get('complex')]
+        project = max(set(names), key=names.count) if names else None
+    else:
+        mapping, project = build_map(flat, url, title)
     filt = find_filter(flat, url)
     groups = None if filt else find_groups(flat)
     log('ищу, как открывается страница квартиры')
-    template, confirmed = find_url_template(mapping, flat, url, html, source)
+    template, confirmed = ((('{url}', True) if mapping.get('url') else (url, False)) if source['kind'] == 'feed'
+                           else find_url_template(mapping, flat, url, html, source))
     host = urllib.parse.urlsplit(url).hostname
-    index = project_index(url)
-    project = project_name(flat, filt, index, html) or project
+    index = project_index(url) if source['kind'] != 'feed' else {}
+    project = (project_name(flat, filt, index, html) if source['kind'] != 'feed' else None) or project
     if groups and index:
         groups['labels'] = {v: index[v] for v in groups['values'] if v in index}
-    hints, page_text = page_hints(url, html)
+    hints, page_text = page_hints(url, html) if html else ({}, '')
     draft = {'page': url, 'source': source, 'map': mapping, 'url_template': template,
              'url_confirmed': confirmed, 'filter': filt, 'name': project or host}
     lots = to_lots(draft, records)
@@ -1112,7 +1143,7 @@ def branded(spec, lots, pics, images):
     out = {}
     for n, l in enumerate(lots, 1):
         url = pics.get(l['id'])
-        if not url:
+        if not url or (l.get('kind') or 'flat') not in brand.LIVING:   # машиноместа и прочее — обычная картинка
             continue
         plan_name = url.rsplit('/', 1)[-1]
         name = brand.key_of(tpl, l, plan_name)
