@@ -33,7 +33,7 @@ SITE = os.environ.get('PORTAL_URL', 'https://example.invalid').rstrip('/')
 FEEDGEN = os.environ.get('FEEDGEN_INTERNAL', 'http://127.0.0.1:8095')
 COOKIE = 'sm_session'
 SESSION_DAYS = 30
-ROLES = ('viewer', 'editor', 'admin')
+ROLES = ('pending', 'viewer', 'editor', 'admin')   # pending: зарегистрировался сам, ждёт админа
 EMAIL = re.compile(r'^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$')
 LOCK = threading.Lock()
 
@@ -186,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/auth/check':
                 if not user:
                     return self.send(401, {'error': 'нужен вход'})
+                if user['role'] == 'pending':
+                    return self.send(403, {'error': 'ждёт подтверждения админа'})
                 need = None
                 for rx, rule in RULES:
                     if rx.match(self.headers.get('X-Original-URI') or ''):
@@ -212,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/users':
                 if not user or user['role'] != 'admin':
                     return self.send(403, {'error': 'только для админа'})
-                users = [public(u) for u in con.execute('select * from users order by created')]
+                users = [public(u) for u in con.execute("select * from users order by role<>'pending', created")]
                 grants = {}
                 for r in con.execute('select user_id, slug from grants'):
                     grants.setdefault(r['user_id'], []).append(r['slug'])
@@ -224,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(403, {'error': 'только для админа'})
                 return self.send(200, feedgen('/api/feeds', None, user))
             # страницы
-            pages = {'/': 'index.html', '/login': 'login.html', '/reset': 'reset.html'}
+            pages = {'/': 'index.html', '/login': 'login.html', '/reset': 'reset.html', '/register': 'login.html'}
             if path in pages:
                 return self.static(pages[path])
             if path in ('/app', '/app/'):
@@ -283,6 +285,28 @@ class Handler(BaseHTTPRequestHandler):
             con.execute('delete from sessions where expires<?', (now,))
             con.commit()
             return self.send(200, public(u), headers=[self.cookie(token, SESSION_DAYS * 86400)])
+        if path == '/api/register':
+            email = str(body.get('email') or '').strip().lower()
+            if too_many(con, 'reg:' + self.ip(), limit=5, window=3600):
+                return self.send(429, {'error': 'Слишком много регистраций. Попробуй через час'})
+            if not EMAIL.match(email):
+                return self.send(400, {'error': 'Нужна почта'})
+            err = weak(body.get('password'))
+            if err:
+                return self.send(400, {'error': err})
+            if con.execute('select 1 from users where email=?', (email,)).fetchone():
+                return self.send(400, {'error': 'Такая почта уже зарегистрирована. Войди или восстанови пароль'})
+            cur = con.execute("insert into users(email, name, surname, role, pass, created) values(?,?,?,'pending',?,?)",
+                              (email, str(body.get('name') or '').strip()[:60], str(body.get('surname') or '').strip()[:60],
+                               hash_pw(body['password']), now))
+            token = secrets.token_urlsafe(32)
+            con.execute('insert into sessions values(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), cur.lastrowid,
+                                                               now + SESSION_DAYS * 86400))
+            con.commit()
+            for a in con.execute("select email from users where role='admin'"):    # админам — письмо, если почта есть
+                threading.Thread(target=lambda to=a['email']: self.quiet_mail(to, 'Feed Platform: новая регистрация',
+                                 f'{email} зарегистрировался и ждёт подтверждения: {SITE}/app/#admin/users'), daemon=True).start()
+            return self.send(200, {'ok': True}, headers=[self.cookie(token, SESSION_DAYS * 86400)])
         if path == '/api/forgot':
             email = str(body.get('email') or '').strip().lower()
             if too_many(con, 'forgot:' + self.ip(), limit=5):
@@ -321,6 +345,8 @@ class Handler(BaseHTTPRequestHandler):
             con.execute('update users set name=?, surname=? where id=?', (name, surname, user['id']))
             con.commit()
             return self.send(200, public(con.execute('select * from users where id=?', (user['id'],)).fetchone()))
+        if user['role'] == 'pending' and path not in ('/api/profile',):
+            return self.send(403, {'error': 'Доступ откроется, когда админ подтвердит регистрацию'})
         if path == '/api/password':
             if not check_pw(str(body.get('old') or ''), user['pass']):
                 return self.send(400, {'error': 'Текущий пароль неверный'})
@@ -407,6 +433,12 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         con.commit()
         return self.send(200, {'ok': True})
+
+    def quiet_mail(self, to, subject, text):
+        try:
+            send_mail(to, subject, text)
+        except (OSError, smtplib.SMTPException):
+            pass
 
     def mail_invite(self, email, link, reset=False):
         text = (f'Для тебя задали сброс пароля в Feed Platform. Новый пароль можно задать по ссылке (действует 3 дня):\n{link}'
