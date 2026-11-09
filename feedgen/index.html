@@ -418,6 +418,7 @@ function feedCard(f) {
   if (s.error) {
     const n = document.createElement('div'); n.className = 'note err'; n.textContent = s.error; c.append(n);
   }
+  if (f.external) c.append(el('p', {className: 'muted', textContent: 'Собирается отдельным скриптом, здесь только ссылка.'}));
   if (!f.mine) return c;     // чужой фид: только ссылки
   const row = document.createElement('div'); row.className = 'row';
   const up = document.createElement('button'); up.className = 'ghost'; up.textContent = 'Обновить сейчас';

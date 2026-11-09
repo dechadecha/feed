@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -67,6 +68,31 @@ def can_edit(user, spec):
     return user['role'] == 'admin' or (user['role'] == 'editor' and spec.get('owner') == user['id'])
 
 
+def external():
+    """Фиды, которые собирают отдельные скрипты вне генератора. Список только на сервере
+    (data/external.json): [{"slug","name","page","path","url","label"}]. Видят админы и те, кому админ дал доступ; править нельзя."""
+    path = os.path.join(DATA, 'external.json')
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding='utf-8') as fh:
+        items = json.load(fh)
+    out = []
+    for it in items:
+        count, ok = None, '—'
+        try:
+            st = os.stat(it['path'])
+            ok = time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))
+            with open(it['path'], 'rb') as fh:
+                count = fh.read().count(b'<offer ')
+        except OSError:
+            pass
+        out.append({'slug': it['slug'], 'name': it['name'], 'page': it.get('page', ''), 'owner': '', 'mine': False,
+                    'external': True, 'status': {'count': count, 'ok': ok},
+                    'files': [{'fmt': 'yml', 'file': os.path.basename(it['path']), 'label': it.get('label', 'Директ: YML'),
+                               'count': count, 'url': it['url'], 'check': None}]})
+    return out
+
+
 def feeds(user=None):
     folder = os.path.join(DATA, 'feeds')
     out = []
@@ -109,7 +135,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/me':
             return self.send(200, {'role': user['role']})
         if path == '/api/feeds':
-            return self.send(200, feeds(user))
+            return self.send(200, feeds(user) + [f for f in external() if user['role'] == 'admin' or f['slug'] in user['grants']])
         m = re.fullmatch(r'/api/job/(\w+)', path)
         if m:
             state = job_state(m.group(1))
