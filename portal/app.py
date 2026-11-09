@@ -316,7 +316,8 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isfile(path):
             return self.send(404, {'error': 'нет такой страницы'})
         ctype = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-                 '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml'}.get(os.path.splitext(name)[1], 'application/octet-stream')
+                 '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml',
+                 '.png': 'image/png'}.get(os.path.splitext(name)[1], 'application/octet-stream')
         with open(path, 'rb') as fh:
             self.send(200, fh.read(), ctype)
 
