@@ -247,8 +247,20 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(400, {'error': 'Назови проект'})
                     p['name'] = name
                 else:
-                    if any(f['project'] == p['id'] for f in feeds() + external()):
-                        return self.send(400, {'error': 'В проекте есть фиды: сначала перенеси или удали их'})
+                    # проект удаляется вместе со своими фидами, если все они твои
+                    if any(f['project'] == p['id'] for f in external()):
+                        return self.send(400, {'error': 'В проекте есть фиды отдельных скриптов, его удалить нельзя'})
+                    inside = []
+                    for name in os.listdir(os.path.join(DATA, 'feeds')) if os.path.isdir(os.path.join(DATA, 'feeds')) else []:
+                        with open(os.path.join(DATA, 'feeds', name), encoding='utf-8') as fh:
+                            spec = json.load(fh)
+                        if spec.get('project') == p['id']:
+                            inside.append(spec)
+                    if any(not can_edit(user, f) for f in inside):
+                        return self.send(400, {'error': 'В проекте есть чужие фиды: удалить его может только их владелец или админ'})
+                    for f in inside:
+                        os.remove(os.path.join(DATA, 'feeds', f['slug'] + '.json'))
+                        shutil.rmtree(os.path.join(PUBLIC_DIR, f['slug']), ignore_errors=True)
                     items = [x for x in items if x['id'] != p['id']]
                 save_projects(items)
             return self.send(200, {'ok': True})

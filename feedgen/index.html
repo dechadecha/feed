@@ -514,9 +514,15 @@ function projectGroup(p, list) {
     rn.onclick = async e => { e.preventDefault(); const name = prompt('Новое название проекта', p.name); if (!name) return;
       try { await api(`api/projects/${p.id}/rename`, {name}); await loadProjects(); loadFeeds(); } catch (err) { fail(err); } };
     acts.append(rn);
-    if (!list.length) {
+    if (!list.some(f => f.external || !f.mine)) {      // только если все фиды в проекте свои
       const del = el('button', {className: 'danger', textContent: 'Удалить'});
-      del.onclick = async e => { e.preventDefault(); if (!confirm(`Удалить пустой проект «${p.name}»?`)) return;
+      del.onclick = async e => { e.preventDefault();
+        const warn = list.length
+          ? `Удалить проект «${p.name}» вместе с фидами (${list.length})?
+
+Ссылки на эти фиды перестанут работать, площадки не смогут их забрать. Отменить нельзя.`
+          : `Удалить пустой проект «${p.name}»?`;
+        if (!confirm(warn)) return;
         try { await api(`api/projects/${p.id}/delete`, {}); await loadProjects(); loadFeeds(); } catch (err) { fail(err); } };
       acts.append(del);
     }
