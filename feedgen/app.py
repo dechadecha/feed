@@ -275,15 +275,14 @@ class Handler(BaseHTTPRequestHandler):
             draft = str(body.get('draft') or '')
             if not re.fullmatch(r'[0-9a-f]{16}', draft):
                 return self.send(400, {'error': 'неверный черновик'})
+            project = next((p for p in projects() if p['id'] == str(body.get('project') or '')), None)
+            if not project or not can_use_project(user, project):
+                return self.send(400, {'error': 'Выбери проект, в который положить фид'})
             os.makedirs(JOBS, exist_ok=True)
             opts = os.path.join(JOBS, uuid.uuid4().hex + '.opts')
             with open(opts, 'w', encoding='utf-8') as fh:
-                project = next((p for p in projects() if p['id'] == str(body.get('project') or '')), None)
-            if not project or not can_use_project(user, project):
-                return self.send(400, {'error': 'Выбери проект, в который положить фид'})
-            json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids', 'kinds')},
-                       'owner': user['id'], 'project': project['id']},
-                          fh, ensure_ascii=False)
+                json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids', 'kinds')},
+                           'owner': user['id'], 'project': project['id']}, fh, ensure_ascii=False)
             return self.send(200, {'job': start(['create', draft, opts])})
 
         if path == '/api/match':
