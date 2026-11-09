@@ -53,6 +53,9 @@ button.link{all:unset;cursor:pointer;color:var(--err);font-size:13px;margin-left
 select.add{flex:none;width:auto;margin-top:10px;color:var(--accent);font-weight:600;border-style:dashed;background-color:transparent}
 .sub label:not(.check){margin-top:10px}
 .file{padding:10px 0;border-top:1px solid var(--line)}
+.link-row{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;margin-top:8px}
+.link-row .kind{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.link-row button{padding:7px 12px;font-size:13px}
 </style>
 </head>
 <body>
@@ -406,11 +409,14 @@ function feedCard(f) {
   f.files.forEach(x => {
     const row = el('div', {className: 'file'}, el('strong', {textContent: x.label}), ' ', el('span', {className: 'muted', textContent: `${x.count ?? ''} шт.`}));
     if (x.check) row.append(el('div', {className: x.check.ok ? 'ok' : 'bad', textContent: (x.check.ok ? '✓ ' : '✗ ') + x.check.text}));
-    row.append(el('div', {}, el('code', {textContent: x.url})));
+    // площадке можно дать любую: по домену (https) или по IP (если домен вдруг недоступен)
+    const links = [['Домен', x.url], ['IP', x.url_ip]].filter(l => l[1]);
+    links.forEach(([kind, url]) => {
+      const cp = el('button', {className: 'ghost small-copy', textContent: 'Скопировать'});
+      cp.onclick = async () => { await navigator.clipboard.writeText(url); cp.textContent = 'Скопировано'; setTimeout(() => cp.textContent = 'Скопировать', 1500); };
+      row.append(el('div', {className: 'link-row'}, el('span', {className: 'kind', textContent: kind}), el('code', {textContent: url}), cp));
+    });
     const acts = el('div', {className: 'row'});
-    const cp = el('button', {className: 'ghost', textContent: 'Скопировать'});
-    cp.onclick = async () => { await navigator.clipboard.writeText(x.url); cp.textContent = 'Скопировано'; setTimeout(() => cp.textContent = 'Скопировать', 1500); };
-    acts.append(cp);
     if (x.fmt === 'cian') acts.append(el('a', {className: 'btn ghost', href: 'https://www.cian.ru/nd/validator/', target: '_blank', rel: 'noopener noreferrer', textContent: 'Валидатор Циана'}));
     if (x.fmt === 'avito') acts.append(el('a', {className: 'btn ghost', href: 'https://www.avito.ru/autoload/documentation/templates/67066', target: '_blank', rel: 'noopener noreferrer', textContent: 'Правила Авито'}));
     row.append(acts); c.append(row);

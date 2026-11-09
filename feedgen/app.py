@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
 PUBLIC_URL = os.environ.get('FEEDGEN_PUBLIC_URL', 'http://example.invalid/feeds/g').rstrip('/')
+PUBLIC_URL_IP = os.environ.get('FEEDGEN_PUBLIC_URL_IP', '').rstrip('/')   # та же папка по голому IP
 JOBS = os.path.join(DATA, 'jobs')
 ENGINE = os.path.join(HERE, 'engine.py')
 SLUG = re.compile(r'^[a-z0-9\-]{1,60}$')
@@ -70,7 +71,7 @@ def can_edit(user, spec):
 
 def external():
     """Фиды, которые собирают отдельные скрипты вне генератора. Список только на сервере
-    (data/external.json): [{"slug","name","page","path","url","label"}]. Видят админы и те, кому админ дал доступ; править нельзя."""
+    (data/external.json): [{"slug","name","page","path","url","url_ip","label"}]. Видят админы и те, кому админ дал доступ; править нельзя."""
     path = os.path.join(DATA, 'external.json')
     if not os.path.exists(path):
         return []
@@ -89,7 +90,7 @@ def external():
         out.append({'slug': it['slug'], 'name': it['name'], 'page': it.get('page', ''), 'owner': '', 'mine': False,
                     'external': True, 'status': {'count': count, 'ok': ok},
                     'files': [{'fmt': 'yml', 'file': os.path.basename(it['path']), 'label': it.get('label', 'Директ: YML'),
-                               'count': count, 'url': it['url'], 'check': None}]})
+                               'count': count, 'url': it['url'], 'url_ip': it.get('url_ip', ''), 'check': None}]})
     return out
 
 
@@ -109,6 +110,7 @@ def feeds(user=None):
         out.append({'slug': s['slug'], 'name': s['name'], 'page': s['page'], 'status': status,
                     'owner': s.get('owner') or '', 'mine': bool(user and can_edit(user, s)),
                     'files': [{**f, 'url': f'{PUBLIC_URL}/{s["slug"]}/{f["file"]}',
+                               'url_ip': f'{PUBLIC_URL_IP}/{s["slug"]}/{f["file"]}' if PUBLIC_URL_IP else '',
                                'check': (status.get('checks') or {}).get(f['fmt'])} for f in files]})
     return out
 

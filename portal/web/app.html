@@ -172,8 +172,8 @@ function profile(){
 async function users(){
  const p=page(`<h1>Пользователи</h1><p class="muted">Кто имеет доступ к кабинету. Новые люди регистрируются сами на <code>/register</code> и ждут здесь, пока ты не выберешь им роль. Удалённый человек сразу теряет вход, его фиды переходят тебе.</p>
   <div class="cards"><form class="card" id="add"><h2>Добавить</h2>
-   <div class="row"><input id="ae" type="email" placeholder="Почта" required><input id="an" placeholder="Имя"><input id="as" placeholder="Фамилия"></div>
-   <div class="row mt"><select id="ar">${Object.entries(ROLE).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select><input id="ap" type="text" placeholder="Пароль (пусто — пришлём ссылку)" autocomplete="off"><button class="btn">Добавить</button></div>
+   <div class="row"><input id="ae" type="email" placeholder="Почта" required><input id="an" placeholder="Имя" maxlength="40"><input id="as" placeholder="Фамилия" maxlength="40"></div>
+   <div class="row mt"><select id="ar">${Object.entries(ROLE).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select><input id="ap" type="text" placeholder="Пароль: 8+ символов, Aa и цифра (пусто — ссылка)" autocomplete="off"><button class="btn">Добавить</button></div>
    <p class="muted" style="font-size:13px;margin:10px 0 0"><b>Просмотр</b> — видит фиды, к которым дали доступ, и копирует ссылки. <b>Создание и правка</b> — создаёт и удаляет свои фиды. <b>Администратор</b> — всё, включая пользователей и карту.</p>
    <div class="note mt" hidden></div></form>
   <div class="card scroll"><table><thead><tr><th>Человек</th><th>Роль</th><th>Доступ к фидам</th><th></th></tr></thead><tbody id="ul"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody></table></div></div>`);
@@ -189,7 +189,7 @@ async function users(){
    <td><div class="acts"><button class="btn ghost small" data-pass>Задать пароль</button><button class="btn ghost small" data-link>Ссылка сброса</button>${u.id===me.id?'':'<button class="btn danger small" data-del>Удалить</button>'}</div></td></tr>`).join('');
   $('ul').querySelectorAll('tr').forEach((tr,i)=>{const u=list[i];ava(tr.querySelector('[data-ava]'),u);
    tr.querySelector('[data-role]').onchange=async e=>{try{await api(`/api/users/${u.id}/role`,{role:e.target.value});load()}catch(x){alert(x.message);load()}};
-   tr.querySelector('[data-pass]').onclick=()=>dialog(`<h3>Новый пароль</h3><p class="muted">Для ${esc(u.email)}. Он выйдет на всех устройствах.</p><input name="p" type="text" minlength="8" required autocomplete="off" placeholder="От 8 символов"><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no" formnovalidate>Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
+   tr.querySelector('[data-pass]').onclick=()=>dialog(`<h3>Новый пароль</h3><p class="muted">Для ${esc(u.email)}. Он выйдет на всех устройствах.</p><input name="p" type="text" minlength="8" required autocomplete="off" placeholder="8+ символов, Aa и цифра"><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no" formnovalidate>Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
      f=>api(`/api/users/${u.id}/password`,{password:f.p.value}));
    tr.querySelector('[data-link]').onclick=async()=>{try{const r=await api(`/api/users/${u.id}/link`,{});
      dialog(`<h3>Ссылка для сброса</h3><p class="muted">${r.sent?'Отправили на '+esc(u.email)+'. ':'Почта не подключена, передай ссылку сам. '}Действует 3 дня.</p><code>${esc(r.link)}</code><div class="row"><button class="btn" value="no">Готово</button></div>`)}catch(x){alert(x.message)}};

@@ -34,7 +34,8 @@ FEEDGEN = os.environ.get('FEEDGEN_INTERNAL', 'http://127.0.0.1:8095')
 COOKIE = 'sm_session'
 SESSION_DAYS = 30
 ROLES = ('pending', 'viewer', 'editor', 'admin')   # pending: зарегистрировался сам, ждёт админа
-EMAIL = re.compile(r'^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$')
+EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@(?=.{4,190}$)([A-Za-z0-9а-яё](?:[A-Za-z0-9а-яё-]{0,61}[A-Za-z0-9а-яё])?\.)+[A-Za-zа-яё]{2,24}$", re.I)
+NAME = re.compile(r'^[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)?$')   # только буквы, двойное имя через дефис
 LOCK = threading.Lock()
 
 
@@ -70,7 +71,25 @@ def check_pw(password, stored):
 
 
 def weak(password):
-    return 'Пароль от 8 символов' if len(password or '') < 8 or len(password) > 200 else ''
+    p = password if isinstance(password, str) else ''
+    if not 8 <= len(p) <= 128:
+        return 'Пароль от 8 до 128 символов'
+    if not (re.search(r'[a-zа-яё]', p) and re.search(r'[A-ZА-ЯЁ]', p) and re.search(r'\d', p)):
+        return 'В пароле нужны большая и маленькая буквы и цифра'
+    return ''
+
+
+def bad_name(name, required=False):
+    if not name:
+        return 'Укажи имя и фамилию' if required else ''
+    return '' if len(name) <= 40 and NAME.match(name) else 'Имя и фамилия: только русские или английские буквы'
+
+
+def clean_email(value):
+    email = value.strip().lower() if isinstance(value, str) else ''
+    return email if EMAIL.match(email) and '..' not in email else ''
+
+
 
 
 def public(u):
@@ -266,6 +285,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(raw or b'{}')
             except ValueError:
                 return self.send(400, {'error': 'плохой JSON'})
+            if not isinstance(body, dict):
+                return self.send(400, {'error': 'плохой JSON'})
             return self.api(con, path, body, user, key)
         finally:
             con.close()
@@ -273,11 +294,16 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, con, path, body, user, key):
         now = int(time.time())
         if path == '/api/login':
-            email = str(body.get('email') or '').strip().lower()
+            email = clean_email(body.get('email'))
+            if not email:
+                return self.send(400, {'error': 'Проверь почту: нужен адрес вида имя@домен.ru'})
             if too_many(con, 'ip:' + self.ip()) or too_many(con, 'mail:' + email):
                 return self.send(429, {'error': 'Слишком много попыток. Подожди 15 минут'})
             u = con.execute('select * from users where email=?', (email,)).fetchone()
-            if not u or not u['pass'] or not check_pw(str(body.get('password') or ''), u['pass']):
+            password = body.get('password') if isinstance(body.get('password'), str) else ''
+            # хэш считаем всегда: по времени ответа нельзя понять, есть ли такая почта
+            ok = check_pw(password[:128], u['pass'] if u and u['pass'] else hash_pw('x'))
+            if not u or not u['pass'] or not ok:
                 return self.send(401, {'error': 'Неверная почта или пароль'})
             token = secrets.token_urlsafe(32)
             con.execute('insert into sessions values(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), u['id'],
@@ -286,19 +312,19 @@ class Handler(BaseHTTPRequestHandler):
             con.commit()
             return self.send(200, public(u), headers=[self.cookie(token, SESSION_DAYS * 86400)])
         if path == '/api/register':
-            email = str(body.get('email') or '').strip().lower()
-            if too_many(con, 'reg:' + self.ip(), limit=5, window=3600):
+            email = clean_email(body.get('email'))
+            if too_many(con, 'reg:' + self.ip(), limit=20, window=3600):
                 return self.send(429, {'error': 'Слишком много регистраций. Попробуй через час'})
-            if not EMAIL.match(email):
-                return self.send(400, {'error': 'Нужна почта'})
-            err = weak(body.get('password'))
+            if not email:
+                return self.send(400, {'error': 'Проверь почту: нужен адрес вида имя@домен.ru'})
+            name, surname = (str(body.get(k) or '').strip() for k in ('name', 'surname'))
+            err = bad_name(name, True) or bad_name(surname, True) or weak(body.get('password'))
             if err:
                 return self.send(400, {'error': err})
             if con.execute('select 1 from users where email=?', (email,)).fetchone():
                 return self.send(400, {'error': 'Такая почта уже зарегистрирована. Войди или восстанови пароль'})
             cur = con.execute("insert into users(email, name, surname, role, pass, created) values(?,?,?,'pending',?,?)",
-                              (email, str(body.get('name') or '').strip()[:60], str(body.get('surname') or '').strip()[:60],
-                               hash_pw(body['password']), now))
+                              (email, name, surname, hash_pw(body['password']), now))
             token = secrets.token_urlsafe(32)
             con.execute('insert into sessions values(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), cur.lastrowid,
                                                                now + SESSION_DAYS * 86400))
@@ -308,7 +334,9 @@ class Handler(BaseHTTPRequestHandler):
                                  f'{email} зарегистрировался и ждёт подтверждения: {SITE}/app/#admin/users'), daemon=True).start()
             return self.send(200, {'ok': True}, headers=[self.cookie(token, SESSION_DAYS * 86400)])
         if path == '/api/forgot':
-            email = str(body.get('email') or '').strip().lower()
+            email = clean_email(body.get('email'))
+            if not email:
+                return self.send(400, {'error': 'Проверь почту: нужен адрес вида имя@домен.ru'})
             if too_many(con, 'forgot:' + self.ip(), limit=5):
                 return self.send(429, {'error': 'Слишком много попыток. Подожди 15 минут'})
             if not os.environ.get('SMTP_HOST'):
@@ -341,14 +369,17 @@ class Handler(BaseHTTPRequestHandler):
             con.commit()
             return self.send(200, {'ok': True}, headers=[self.cookie('', 0)])
         if path == '/api/profile':
-            name, surname = (str(body.get(k) or '').strip()[:60] for k in ('name', 'surname'))
+            name, surname = (str(body.get(k) or '').strip() for k in ('name', 'surname'))
+            err = bad_name(name) or bad_name(surname)
+            if err:
+                return self.send(400, {'error': err})
             con.execute('update users set name=?, surname=? where id=?', (name, surname, user['id']))
             con.commit()
             return self.send(200, public(con.execute('select * from users where id=?', (user['id'],)).fetchone()))
         if user['role'] == 'pending' and path not in ('/api/profile',):
             return self.send(403, {'error': 'Доступ откроется, когда админ подтвердит регистрацию'})
         if path == '/api/password':
-            if not check_pw(str(body.get('old') or ''), user['pass']):
+            if not check_pw(str(body.get('old') or '')[:128], user['pass']):
                 return self.send(400, {'error': 'Текущий пароль неверный'})
             err = weak(body.get('password'))
             if err:
@@ -368,10 +399,13 @@ class Handler(BaseHTTPRequestHandler):
             con.commit()
             return self.send(200, {'ok': True})
         if path == '/api/users/create':
-            email = str(body.get('email') or '').strip().lower()
+            email = clean_email(body.get('email'))
             role = body.get('role') if body.get('role') in ROLES else 'viewer'
-            if not EMAIL.match(email):
-                return self.send(400, {'error': 'Нужна почта'})
+            if not email:
+                return self.send(400, {'error': 'Проверь почту: нужен адрес вида имя@домен.ru'})
+            err = bad_name(str(body.get('name') or '').strip()) or bad_name(str(body.get('surname') or '').strip())
+            if err:
+                return self.send(400, {'error': err})
             if con.execute('select 1 from users where email=?', (email,)).fetchone():
                 return self.send(400, {'error': 'Такой пользователь уже есть'})
             password = str(body.get('password') or '')
@@ -379,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self.send(400, {'error': err})
             cur = con.execute('insert into users(email, name, surname, role, pass, created) values(?,?,?,?,?,?)',
-                              (email, str(body.get('name') or '')[:60], str(body.get('surname') or '')[:60], role,
+                              (email, str(body.get('name') or '').strip(), str(body.get('surname') or '').strip(), role,
                                hash_pw(password) if password else '', now))
             con.commit()
             out = {'id': cur.lastrowid}
