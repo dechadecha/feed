@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Обогащение фидов</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+main{max-width:1080px;margin:0 auto;padding:40px 16px 80px}
+h1{font-size:28px;margin:0 0 8px}
+h2{font-size:17px;margin:0 0 12px}
+p{margin:0 0 12px}
+.muted{color:var(--muted);font-size:14px}
+.card{margin-top:16px}
+[hidden]{display:none!important}
+select,input[type=text]{width:100%}
+label{display:block;font-size:14px;color:var(--muted);margin:14px 0 4px}
+label.check{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px;margin:10px 0}
+button,.btn{font:600 15px/1 var(--body);padding:11px 16px;border-radius:var(--radius-s);border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+button.ghost,.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+button.ghost:hover,.btn.ghost:hover{border-color:var(--accent);background:var(--accent-soft)}
+button.small{padding:7px 11px;font-size:13px}
+button:disabled{opacity:.5;cursor:default}
+.split{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:24px;align-items:start}
+@media (max-width:860px){.split{grid-template-columns:1fr}}
+.preview{position:sticky;top:16px}
+.preview img{width:100%;aspect-ratio:4/3;border-radius:var(--radius-s);border:1px solid var(--line);background:var(--bg);display:block}
+.asset{display:flex;gap:12px;align-items:center;margin-top:6px}
+.asset .thumb{width:72px;height:54px;border-radius:8px;border:1px dashed var(--line);background:var(--bg) center/contain no-repeat;flex:none;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--muted)}
+.asset .thumb.has{border-style:solid;color:transparent}
+.asset .acts{display:flex;gap:6px;flex-wrap:wrap}
+.colors{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.color{display:flex;gap:8px;align-items:center}
+.color input[type=color]{width:44px;height:38px;padding:2px;border-radius:8px;border:1px solid var(--line);background:none;flex:none;cursor:pointer}
+.color input[type=text]{font-family:monospace}
+.feed{padding:14px 0;border-top:1px solid var(--line)}
+.feed:first-child{border-top:0}
+.feed h3{font-size:16px;margin:0 0 6px}
+.chips{display:flex;flex-wrap:wrap;gap:4px 18px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.note{padding:10px 12px;border-radius:8px;margin-top:12px;font-size:14px;background:var(--warn-soft);color:var(--warn)}
+.note.err{background:var(--err-soft);color:var(--err)}
+.note.ok{background:var(--accent-soft);color:var(--ink)}
+.saved{font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Обогащение фидов</h1>
+  <p class="muted">Брендированные планировки: из планировки каждого лота собирается креатив с рендером, логотипом и УТП проекта. Шаблон один на проект, а в каких фидах и на каких площадках отдавать креативы вместо обычных планировок, выбираешь ниже.</p>
+
+  <div class="card">
+    <label for="project" style="margin-top:0">Проект</label>
+    <select id="project"></select>
+  </div>
+
+  <div id="work" hidden>
+    <div class="card split">
+      <div>
+        <h2>Шаблон креатива</h2>
+        <label>Рендер ЖК <span class="muted">— слева, под фигурной маской</span></label>
+        <div class="asset"><div class="thumb" id="renderThumb">нет</div>
+          <div class="acts"><button type="button" class="ghost small" data-pick="render">Загрузить</button>
+          <button type="button" class="ghost small" data-drop="render" hidden>Убрать</button></div></div>
+        <label>Логотип <span class="muted">— PNG с прозрачным фоном</span></label>
+        <div class="asset"><div class="thumb" id="logoThumb">нет</div>
+          <div class="acts"><button type="button" class="ghost small" data-pick="logo">Загрузить</button>
+          <button type="button" class="ghost small" data-drop="logo" hidden>Убрать</button></div></div>
+        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <label for="title">Название <span class="muted">— если нет логотипа</span></label>
+        <input type="text" id="title" maxlength="30">
+        <label for="tagline">УТП под логотипом</label>
+        <input type="text" id="tagline" maxlength="60" placeholder="5 минут до улицы Тверская">
+        <div class="colors">
+          <div><label>Фон</label><div class="color"><input type="color" id="bgPick"><input type="text" id="bg" maxlength="7"></div></div>
+          <div><label>Текст</label><div class="color"><input type="color" id="inkPick"><input type="text" id="ink" maxlength="7"></div></div>
+        </div>
+        <label for="font">Шрифт</label>
+        <select id="font"><option value="manrope">Manrope — гротеск</option><option value="montserrat">Montserrat — геометрический</option>
+          <option value="unbounded">Unbounded — широкий</option><option value="playfair">Playfair Display — антиква</option></select>
+        <label class="check"><input type="checkbox" id="curve"> Дуга на краю рендера</label>
+        <label class="check"><input type="checkbox" id="show_floor"> Этаж в подписи</label>
+        <label class="check"><input type="checkbox" id="show_price"> Цена в подписи</label>
+        <div class="row"><button type="button" id="save">Сохранить шаблон</button><span class="saved" id="savedNote"></span></div>
+        <div class="note err" id="error" hidden></div>
+      </div>
+      <div class="preview">
+        <h2>Превью</h2>
+        <img id="previewImg" alt="Превью креатива">
+        <p class="muted" style="margin-top:8px" id="previewNote">На примере планировки из фидов проекта. Подпись — данные лота: комнаты, площадь, этаж, цена.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Где отдавать креативы</h2>
+      <p class="muted">Отметь площадки: в их файлах вместо обычной планировки будет креатив. После сохранения фид пересоберётся, ссылки на фиды не меняются.</p>
+      <div id="feeds"></div>
+      <div class="note ok" id="feedNote" hidden></div>
+    </div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const FIELDS = ['title', 'tagline', 'bg', 'ink', 'font', 'curve', 'show_floor', 'show_price'];
+let PROJECT = '', TPL = null, dirty = false, kindToPick = '';
+
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(Boolean)); return e; }
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.error || 'Ошибка ' + r.status); window.smReport && smReport(e.message, path); throw e; }
+  return data;
+}
+function fail(e) { $('error').textContent = e.message; $('error').hidden = false; }
+function form() {
+  const out = {project: PROJECT};
+  FIELDS.forEach(k => { const x = $(k); out[k] = x.type === 'checkbox' ? x.checked : x.value.trim(); });
+  return out;
+}
+function fill(t) {
+  TPL = t;
+  FIELDS.forEach(k => { const x = $(k); if (x.type === 'checkbox') x.checked = !!t[k]; else x.value = t[k] || ''; });
+  $('bgPick').value = t.bg; $('inkPick').value = t.ink;
+  for (const kind of ['render', 'logo']) {
+    const th = $(kind + 'Thumb');
+    th.classList.toggle('has', !!t[kind]);
+    th.style.backgroundImage = t[kind] ? `url(api/brand/asset?project=${PROJECT}&kind=${kind}&v=${t.version})` : '';
+    th.textContent = t[kind] ? '' : 'нет';
+    document.querySelector(`[data-drop=${kind}]`).hidden = !t[kind];
+  }
+  dirty = false; $('savedNote').textContent = t.version ? 'Сохранено' : 'Шаблон ещё не сохранён';
+}
+
+let timer;
+function preview() {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    try { $('previewImg').src = (await api('api/brand/preview', form())).image; } catch (e) { fail(e); }
+  }, 350);
+}
+function changed() { dirty = true; $('savedNote').textContent = 'Есть несохранённые изменения'; $('error').hidden = true; preview(); }
+FIELDS.forEach(k => $(k).addEventListener(['font', 'curve', 'show_floor', 'show_price'].includes(k) ? 'change' : 'input', changed));
+for (const k of ['bg', 'ink']) {
+  $(k + 'Pick').addEventListener('input', () => { $(k).value = $(k + 'Pick').value; changed(); });
+  $(k).addEventListener('input', () => { if (/^#[0-9a-f]{6}$/i.test($(k).value)) $(k + 'Pick').value = $(k).value; });
+}
+$('save').onclick = async () => {
+  try { fill((await api('api/brand/save', form())).template); preview(); loadFeeds(); } catch (e) { fail(e); }
+};
+
+document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { kindToPick = b.dataset.pick; $('file').value = ''; $('file').click(); });
+document.querySelectorAll('[data-drop]').forEach(b => b.onclick = async () => {
+  try { const keep = form(); fill((await api('api/brand/upload', {project: PROJECT, kind: b.dataset.drop, remove: true})).template); restore(keep); preview(); } catch (e) { fail(e); }
+});
+function restore(values) { if (!dirty) return; FIELDS.forEach(k => { const x = $(k); if (x.type === 'checkbox') x.checked = values[k]; else x.value = values[k]; }); }
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  if (f.size > 11e6) return fail(new Error('Картинка больше 11 МБ — уменьши её'));
+  const r = new FileReader();
+  r.onload = async () => {
+    try { const keep = form(), was = dirty; fill((await api('api/brand/upload', {project: PROJECT, kind: kindToPick, data: r.result})).template);
+      if (was) { dirty = true; restore(keep); } preview(); } catch (e) { fail(e); }
+  };
+  r.readAsDataURL(f);
+};
+
+async function wait(job) {
+  for (;;) { const s = await api('api/job/' + job); if (s.done) return s; $('feedNote').textContent = s.log; await new Promise(r => setTimeout(r, 1500)); }
+}
+async function loadFeeds() {
+  const data = await api('api/brand?project=' + PROJECT);
+  const box = $('feeds');
+  if (!data.feeds.length) return box.replaceChildren(el('p', {className: 'muted', textContent: 'В проекте пока нет фидов. Создай фид, и он появится здесь.'}));
+  box.replaceChildren(...data.feeds.map(f => {
+    const boxes = f.files.map(x => {
+      const inp = el('input', {type: 'checkbox', value: x.fmt, checked: f.brand_for.includes(x.fmt), disabled: !f.mine});
+      return el('label', {className: 'check'}, inp, x.label);
+    });
+    const btn = el('button', {type: 'button', className: 'ghost small', textContent: 'Сохранить и пересобрать', disabled: !f.mine});
+    btn.onclick = async () => {
+      if (!data.template.version) return fail(new Error('Сначала сохрани шаблон'));
+      const fmts = boxes.map(b => b.querySelector('input')).filter(i => i.checked).map(i => i.value);
+      btn.disabled = true; $('feedNote').hidden = false; $('feedNote').textContent = 'Пересобираю фид…';
+      try {
+        const r = await wait((await api('api/brand/feed/' + f.slug, {project: PROJECT, fmts})).job);
+        $('feedNote').textContent = r.error ? 'Не собралось: ' + r.error : `Готово: «${f.name}» пересобран` + (fmts.length ? ', креативы в: ' + f.files.filter(x => fmts.includes(x.fmt)).map(x => x.label).join(', ') : ', креативы выключены');
+      } catch (e) { fail(e); }
+      btn.disabled = false;
+    };
+    return el('div', {className: 'feed'}, el('h3', {textContent: f.name}),
+      f.files.length ? el('div', {className: 'chips'}, ...boxes) : el('p', {className: 'muted', textContent: 'Фид ещё не собран'}),
+      f.mine ? el('div', {className: 'row'}, btn) : el('p', {className: 'muted', textContent: 'Чужой фид — менять может владелец'}));
+  }));
+}
+
+async function openProject(id) {
+  PROJECT = id; $('error').hidden = true; $('feedNote').hidden = true;
+  $('work').hidden = !id;
+  if (!id) return;
+  try { const d = await api('api/brand?project=' + id); fill(d.template); preview(); loadFeeds(); } catch (e) { fail(e); }
+}
+(async () => {
+  try {
+    const list = (await api('api/projects')).filter(p => p.mine);
+    const sel = $('project');
+    sel.replaceChildren(el('option', {value: '', textContent: list.length ? 'Выбери проект' : 'Проектов пока нет — создай его в «Создать фид»'}),
+      ...list.map(p => el('option', {value: p.id, textContent: p.name})));
+    let keep = ''; try { keep = localStorage.getItem('sm-enrich-project') || ''; } catch (e) {}
+    sel.value = list.some(p => p.id === keep) ? keep : (list.length === 1 ? list[0].id : '');
+    sel.onchange = () => { if (dirty && !confirm('Шаблон не сохранён. Перейти к другому проекту?')) return; try { localStorage.setItem('sm-enrich-project', sel.value); } catch (e) {} openProject(sel.value); };
+    openProject(sel.value);
+  } catch (e) { fail(e); }
+})();
+</script>
+</body>
+</html>
