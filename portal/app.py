@@ -158,7 +158,45 @@ def too_many(con, key, limit=8, window=900):
     return n >= limit
 
 
+def mail_ready():
+    return bool(os.environ.get('POSTBOX_KEY_ID') or os.environ.get('SMTP_HOST'))
+
+
+def postbox_send(to, subject, text):
+    """Yandex Cloud Postbox: API как у Amazon SES v2, запрос подписан AWS SigV4. Идёт по https,
+    поэтому работает и там, где хостинг закрыл почтовые порты."""
+    import datetime
+    key, secret = os.environ['POSTBOX_KEY_ID'], os.environ['POSTBOX_SECRET']
+    host, region, service = 'postbox.cloud.yandex.net', 'ru-central1', 'ses'
+    path = '/v2/email/outbound-emails'
+    body = json.dumps({
+        'FromEmailAddress': os.environ.get('MAIL_FROM', 'Feed Platform <noreply@example.invalid>'),
+        'Destination': {'ToAddresses': [to]},
+        'Content': {'Simple': {'Subject': {'Data': subject, 'Charset': 'UTF-8'},
+                               'Body': {'Text': {'Data': text, 'Charset': 'UTF-8'}}}},
+    }, ensure_ascii=False).encode()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
+    payload = hashlib.sha256(body).hexdigest()
+    headers = {'content-type': 'application/json', 'host': host, 'x-amz-content-sha256': payload, 'x-amz-date': amz}
+    signed = ';'.join(sorted(headers))
+    canonical = '\n'.join(['POST', path, '', ''.join(f'{k}:{headers[k]}\n' for k in sorted(headers)), signed, payload])
+    scope = f'{day}/{region}/{service}/aws4_request'
+    to_sign = '\n'.join(['AWS4-HMAC-SHA256', amz, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    k = ('AWS4' + secret).encode()
+    for part in (day, region, service, 'aws4_request'):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    signature = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
+    req = urllib.request.Request(f'https://{host}{path}', data=body, method='POST', headers={
+        **{k_: v for k_, v in headers.items() if k_ != 'host'},
+        'Authorization': f'AWS4-HMAC-SHA256 Credential={key}/{scope}, SignedHeaders={signed}, Signature={signature}'})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return 200 <= r.status < 300
+
+
 def send_mail(to, subject, text):
+    if os.environ.get('POSTBOX_KEY_ID'):
+        return postbox_send(to, subject, text)
     host = os.environ.get('SMTP_HOST')
     if not host:
         return False
@@ -277,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not user:
                     return self.send(401, {'error': 'нужен вход'})
                 return self.send(200, {**public(user), 'analysis_url': setting(con, 'analysis_url'),
-                                       'mail': bool(os.environ.get('SMTP_HOST'))})
+                                       'mail': mail_ready()})
             m = re.fullmatch(r'/api/avatar/(\d+)', path)
             if m:
                 if not user:
@@ -413,12 +451,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': 'Проверь почту: нужен адрес вида имя@домен.ru'})
             if too_many(con, 'forgot:' + self.ip(), limit=5):
                 return self.send(429, {'error': 'Слишком много попыток. Подожди 15 минут'})
-            if not os.environ.get('SMTP_HOST'):
+            if not mail_ready():
                 return self.send(503, {'error': 'Почта пока не подключена. Попроси администратора задать новый пароль'})
             u = con.execute('select * from users where email=?', (email,)).fetchone()
             if u:
                 link = reset_link(con, u['id'], hours=2)
-                threading.Thread(target=send_mail, args=(u['email'], 'Восстановление пароля Feed Platform',
+                threading.Thread(target=self.quiet_mail, args=(u['email'], 'Восстановление пароля Feed Platform',
                                  f'Чтобы задать новый пароль, открой ссылку в течение двух часов:\n{link}\n\n'
                                  'Если это был не ты, просто проигнорируй письмо.'), daemon=True).start()
             return self.send(200, {'ok': True})      # одинаковый ответ: не выдаём, есть ли такая почта
@@ -583,19 +621,24 @@ class Handler(BaseHTTPRequestHandler):
     def quiet_mail(self, to, subject, text):
         try:
             send_mail(to, subject, text)
-        except (OSError, smtplib.SMTPException):
-            pass
+        except (OSError, smtplib.SMTPException) as exc:
+            print(f'письмо {to} не ушло: {exc}', file=sys.stderr, flush=True)
 
     def mail_invite(self, email, link, reset=False):
         text = (f'Для тебя задали сброс пароля в Feed Platform. Новый пароль можно задать по ссылке (действует 3 дня):\n{link}'
                 if reset else f'Тебя пригласили в Feed Platform. Задай пароль по ссылке (действует 3 дня):\n{link}')
         try:
             return send_mail(email, 'Feed Platform: пароль', text)
-        except (OSError, smtplib.SMTPException):
+        except (OSError, smtplib.SMTPException) as exc:
+            print(f'письмо {email} не ушло: {exc}', file=sys.stderr, flush=True)
             return False
 
 
 def cli(args):
+    if len(args) == 2 and args[0] == 'testmail':
+        print('отправлено' if send_mail(args[1], 'Feed Platform: проверка почты',
+                                         'Это проверочное письмо портала Feed Platform. Почта работает.') else 'почта не настроена')
+        return True
     if len(args) >= 2 and args[0] == 'adduser':
         email, role = args[1].lower(), (args[2] if len(args) > 2 else 'admin')
         password = secrets.token_urlsafe(12)
