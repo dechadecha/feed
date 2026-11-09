@@ -304,6 +304,10 @@ class Handler(BaseHTTPRequestHandler):
                 for u in users:
                     u['grants'] = grants.get(u['id'], [])
                 return self.send(200, users)
+            if path == '/api/admin/projects':
+                if not user or user['role'] != 'admin':
+                    return self.send(403, {'error': 'только для админа'})
+                return self.send(200, feedgen('/api/projects', None, user))
             if path == '/api/admin/feeds':
                 if not user or user['role'] != 'admin':
                     return self.send(403, {'error': 'только для админа'})
@@ -553,7 +557,8 @@ class Handler(BaseHTTPRequestHandler):
             link = reset_link(con, uid, hours=72)
             return self.send(200, {'link': link, 'sent': self.mail_invite(target['email'], link, reset=True)})
         elif action == 'grants':
-            slugs = [s for s in body.get('slugs') or [] if re.fullmatch(r'[a-z0-9\-]{1,60}', str(s))]
+            # фид (slug) или целый проект (p:<id>)
+            slugs = [s for s in body.get('slugs') or [] if re.fullmatch(r'(p:)?[a-z0-9\-]{1,60}', str(s))]
             con.execute('delete from grants where user_id=?', (uid,))
             con.executemany('insert into grants values(?,?)', [(uid, s) for s in slugs])
         elif action == 'delete':

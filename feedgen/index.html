@@ -56,14 +56,34 @@ select.add{flex:none;width:auto;margin-top:10px;color:var(--accent);font-weight:
 .link-row{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;margin-top:8px}
 .link-row .kind{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
 .link-row button{padding:7px 12px;font-size:13px}
+/* проекты: фиды сгруппированы, группа раскрывается по клику */
+details.project{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);margin-top:12px}
+details.project>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;padding:16px 18px;font-weight:700;font-size:17px}
+details.project>summary::-webkit-details-marker{display:none}
+details.project>summary::before{content:"";width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s;flex:none}
+details.project[open]>summary::before{transform:rotate(45deg)}
+details.project>summary .count{font-weight:500;font-size:14px;color:var(--muted)}
+details.project>summary .acts{margin-left:auto;display:flex;gap:6px}
+details.project>summary .acts button{padding:6px 10px;font-size:13px}
+details.project .inner{padding:0 18px 6px}
+details.project .card.feed{margin:0 0 12px;background:var(--bg)}
+.proj-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.proj-row select{flex:1 1 240px}
+.step{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:0 0 8px}
+.move{font-size:13px;padding:6px 10px;flex:0 1 200px!important}
 </style>
 </head>
 <body>
 <main>
-  <h1>Генератор фидов</h1>
-  <p class="muted">Вставь ссылку на страницу со списком квартир. Отметь площадки и получи ссылки на фиды. Они обновляются раз в сутки.</p>
+  <h1 id="title">Генератор фидов</h1>
+  <p class="muted" id="intro">Выбери проект, вставь ссылку на страницу со списком квартир, отметь площадки и получи ссылки на фиды. Они обновляются раз в сутки.</p>
 
   <div class="card" id="createBox">
+    <p class="step">1. Проект</p>
+    <div class="proj-row"><select id="project" aria-label="Проект"></select>
+      <input id="newProject" maxlength="60" placeholder="Название нового проекта, например застройщик" hidden>
+      <button type="button" class="ghost" id="addProject" hidden>Создать</button></div>
+    <p class="step">2. Ссылка на сайт</p>
     <form class="row" id="form">
       <input id="url" type="url" required placeholder="https://сайт.ru/catalog/" aria-label="Адрес страницы">
       <button id="go">Найти квартиры</button>
@@ -89,8 +109,8 @@ select.add{flex:none;width:auto;margin-top:10px;color:var(--accent);font-weight:
     <button id="make" style="margin-top:14px">Собрать фиды</button>
   </div>
 
-  <h2>Фиды</h2>
-  <div id="feeds"><p class="muted">Загружаю…</p></div>
+  <div id="feedsBox"><h2 id="feedsTitle">Фиды</h2>
+  <div id="feeds"><p class="muted">Загружаю…</p></div></div>
 </main>
 <div id="overlay" hidden role="alertdialog" aria-modal="true" aria-labelledby="ovTitle">
   <div class="box">
@@ -388,13 +408,14 @@ $('make').addEventListener('click', async () => {
   busy('Собираю фиды');
   try {
     const value = groups && $('group').value;
-    const {job} = await api('api/create', {draft, name: $('name').value, group: value ? {field: groups.field, value} : null,
+    if (!$('project').value || $('project').value === '+') throw new Error('Выбери или создай проект вверху');
+    const {job} = await api('api/create', {draft, project: $('project').value, name: $('name').value, group: value ? {field: groups.field, value} : null,
       outputs: outputs(), csv: $('csv').checked, params: params(), ids: collectIds()});
     await wait(job);
     busy('');
     $('preview').hidden = true;
     $('url').value = '';
-    loadFeeds();
+    openFeeds($('project').value);
   } catch (err) { fail(err); }
 });
 
@@ -426,6 +447,13 @@ function feedCard(f) {
   }
   if (f.external) c.append(el('p', {className: 'muted', textContent: 'Собирается отдельным скриптом, здесь только ссылка.'}));
   if (!f.mine) return c;     // чужой фид: только ссылки
+  const mine = PROJECTS.filter(p => p.mine && p.id !== f.project);
+  if (mine.length) {
+    const mv = el('select', {className: 'move', title: 'Перенести в другой проект'});
+    mv.append(el('option', {value: '', textContent: 'Перенести в проект…'}), ...mine.map(p => el('option', {value: p.id, textContent: p.name})));
+    mv.onchange = async () => { try { await api(`api/feeds/${f.slug}/move`, {project: mv.value}); loadFeeds(); } catch (err) { fail(err); } };
+    c.append(mv);
+  }
   const row = document.createElement('div'); row.className = 'row';
   const up = document.createElement('button'); up.className = 'ghost'; up.textContent = 'Обновить сейчас';
   up.onclick = async () => {
@@ -443,20 +471,91 @@ function feedCard(f) {
   return c;
 }
 
+// --- проекты и два режима страницы: «Мои фиды» и «Создать фид» (из меню кабинета) ---
+let PROJECTS = [], ROLE = '', OPEN = new Set();
+const VIEW = new URLSearchParams(location.search).get('view') || 'feeds';
+
+async function loadProjects(select) {
+  PROJECTS = await api('api/projects');
+  const sel = $('project'), keep = select || sel.value;
+  const mine = PROJECTS.filter(p => p.mine);
+  sel.replaceChildren(el('option', {value: '', textContent: mine.length ? 'Выбери проект' : 'Проектов пока нет'}),
+    ...mine.map(p => el('option', {value: p.id, textContent: p.name})), el('option', {value: '+', textContent: '+ Новый проект'}));
+  sel.value = mine.some(p => p.id === keep) ? keep : (mine.length === 1 ? mine[0].id : '');
+  sel.onchange();
+}
+$('project').onchange = () => {
+  const add = $('project').value === '+';
+  $('newProject').hidden = $('addProject').hidden = !add;
+  if (add) $('newProject').focus();
+};
+$('addProject').onclick = async () => {
+  try { const p = await api('api/projects/create', {name: $('newProject').value}); $('newProject').value = ''; await loadProjects(p.id); }
+  catch (err) { fail(err); }
+};
+$('newProject').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('addProject').click(); } });
+
+function openFeeds(project) {
+  if (project) OPEN.add(project);
+  // в кабинете переключаем пункт меню, отдельно — просто режим страницы
+  try { if (window.top !== window && window.top.location.pathname.startsWith('/app')) { window.top.location.hash = '#feedgen/feeds'; } } catch (e) {}
+  if (VIEW !== 'feeds') { location.search = '?view=feeds' + (project ? '&open=' + project : ''); return; }
+  loadFeeds();
+}
+
+function projectGroup(p, list) {
+  const d = el('details', {className: 'project'});
+  d.open = OPEN.has(p.id) || list.length <= 3;
+  d.ontoggle = () => d.open ? OPEN.add(p.id) : OPEN.delete(p.id);
+  const sum = el('summary', {}, el('span', {textContent: p.name}), el('span', {className: 'count', textContent: `${list.length} фид(ов)`}));
+  if (p.mine && p.id) {
+    const acts = el('span', {className: 'acts'});
+    const rn = el('button', {className: 'ghost', textContent: 'Переименовать'});
+    rn.onclick = async e => { e.preventDefault(); const name = prompt('Новое название проекта', p.name); if (!name) return;
+      try { await api(`api/projects/${p.id}/rename`, {name}); await loadProjects(); loadFeeds(); } catch (err) { fail(err); } };
+    acts.append(rn);
+    if (!list.length) {
+      const del = el('button', {className: 'danger', textContent: 'Удалить'});
+      del.onclick = async e => { e.preventDefault(); if (!confirm(`Удалить пустой проект «${p.name}»?`)) return;
+        try { await api(`api/projects/${p.id}/delete`, {}); await loadProjects(); loadFeeds(); } catch (err) { fail(err); } };
+      acts.append(del);
+    }
+    sum.append(acts);
+  }
+  d.append(sum, el('div', {className: 'inner'}, ...(list.length ? list.map(feedCard) : [el('p', {className: 'muted', textContent: 'Фидов пока нет.'})])));
+  return d;
+}
+
 async function loadFeeds() {
   try {
     const list = await api('api/feeds');
-    if (list.length) $('feeds').replaceChildren(...list.map(feedCard));
-    else { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Пока пусто.'; $('feeds').replaceChildren(p); }
+    const groups = PROJECTS.map(p => [p, list.filter(f => f.project === p.id)]);
+    const known = new Set(PROJECTS.map(p => p.id));
+    const loose = list.filter(f => !known.has(f.project));
+    if (loose.length) groups.push([{id: '', name: 'Без проекта'}, loose]);
+    const shown = groups.filter(([p, l]) => l.length || p.mine);
+    if (shown.length) $('feeds').replaceChildren(...shown.map(([p, l]) => projectGroup(p, l)));
+    else $('feeds').replaceChildren(el('p', {className: 'muted', textContent: ROLE === 'viewer' ? 'Тебе пока не открыли ни одного фида.' : 'Пока пусто. Создай проект и первый фид.'}));
   } catch (err) { fail(err); }
 }
-loadFeeds();
-api('api/me').then(u => {
-  if (u.role === 'viewer') {
-    $('createBox').hidden = $('preview').hidden = true;
-    document.querySelector('main > p.muted').textContent = 'Фиды, к которым тебе дали доступ. Скопируй ссылку и вставь её в кабинет площадки.';
-  }
-}).catch(() => {});
+
+(async () => {
+  try { ROLE = (await api('api/me')).role; } catch (e) {}
+  const open = new URLSearchParams(location.search).get('open');
+  if (open) OPEN.add(open);
+  const create = VIEW === 'create' && ROLE !== 'viewer';
+  $('createBox').hidden = !create;
+  if (!create) $('preview').hidden = true;
+  $('feedsBox').hidden = create;
+  $('title').textContent = create ? 'Создать фид' : 'Мои фиды';
+  $('intro').textContent = create
+    ? 'Выбери проект, вставь ссылку на страницу со списком квартир, отметь площадки и получи ссылки на фиды. Они обновляются раз в сутки.'
+    : ROLE === 'viewer' ? 'Фиды, к которым тебе дали доступ. Скопируй ссылку и вставь её в кабинет площадки.'
+    : 'Фиды по проектам. Нажми на проект, чтобы раскрыть его фиды. Каждая ссылка есть по домену и по IP.';
+  $('feedsTitle').hidden = true;
+  try { await loadProjects(); } catch (err) { fail(err); }
+  if (!create) loadFeeds();
+})();
 </script>
 </body>
 </html>

@@ -62,7 +62,38 @@ def who(headers):
 
 
 def can_see(user, spec):
-    return user['role'] == 'admin' or spec.get('owner') == user['id'] or spec['slug'] in user['grants']
+    # доступ дают на фид или сразу на проект (в списке доступа p:<проект>)
+    return (user['role'] == 'admin' or spec.get('owner') == user['id'] or spec['slug'] in user['grants']
+            or ('p:' + (spec.get('project') or '')) in user['grants'])
+
+
+# --- проекты: папки для фидов (застройщик или клиент), data/projects.json ---
+PROJECTS = os.path.join(DATA, 'projects.json')
+PROJECT_LOCK = threading.Lock()
+
+
+def projects():
+    if not os.path.exists(PROJECTS):
+        return []
+    with open(PROJECTS, encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def save_projects(items):
+    with open(PROJECTS + '.tmp', 'w', encoding='utf-8') as fh:
+        json.dump(items, fh, ensure_ascii=False, indent=1)
+    os.replace(PROJECTS + '.tmp', PROJECTS)
+
+
+TR = dict(zip('абвгдеёжзийклмнопрстуфхцчшщъыьэюя', ['a','b','v','g','d','e','e','zh','z','i','i','k','l','m','n','o','p','r','s','t','u','f','h','c','ch','sh','sch','','y','','e','yu','ya']))
+
+
+def translit(text):
+    return ''.join(TR.get(c, c) for c in text.lower())
+
+
+def can_use_project(user, project):
+    return user['role'] == 'admin' or project.get('owner') == user['id']
 
 
 def can_edit(user, spec):
@@ -88,6 +119,7 @@ def external():
         except OSError:
             pass
         out.append({'slug': it['slug'], 'name': it['name'], 'page': it.get('page', ''), 'owner': '', 'mine': False,
+                    'project': it.get('project', ''),
                     'external': True, 'status': {'count': count, 'ok': ok},
                     'files': [{'fmt': 'yml', 'file': os.path.basename(it['path']), 'label': it.get('label', 'Директ: YML'),
                                'count': count, 'url': it['url'], 'url_ip': it.get('url_ip', ''), 'check': None}]})
@@ -108,7 +140,7 @@ def feeds(user=None):
         files = status.get('files') or [{'fmt': 'yml', 'file': 'feed.xml', 'label': 'Директ: YML',
                                          'count': status.get('count')}]
         out.append({'slug': s['slug'], 'name': s['name'], 'page': s['page'], 'status': status,
-                    'owner': s.get('owner') or '', 'mine': bool(user and can_edit(user, s)),
+                    'owner': s.get('owner') or '', 'project': s.get('project') or '', 'mine': bool(user and can_edit(user, s)),
                     'files': [{**f, 'url': f'{PUBLIC_URL}/{s["slug"]}/{f["file"]}',
                                'url_ip': f'{PUBLIC_URL_IP}/{s["slug"]}/{f["file"]}' if PUBLIC_URL_IP else '',
                                'check': (status.get('checks') or {}).get(f['fmt'])} for f in files]})
@@ -136,8 +168,17 @@ class Handler(BaseHTTPRequestHandler):
         user = who(self.headers)
         if path == '/api/me':
             return self.send(200, {'role': user['role']})
+        if path == '/api/projects':
+            visible = {f['project'] for f in feeds(user) + external()
+                       if user['role'] == 'admin' or f['slug'] in user['grants'] or 'p:' + f['project'] in user['grants']
+                       or f.get('mine')}
+            out = [{**p, 'mine': can_use_project(user, p)} for p in projects()
+                   if user['role'] == 'admin' or p.get('owner') == user['id'] or p['id'] in visible
+                   or 'p:' + p['id'] in user['grants']]
+            return self.send(200, out)
         if path == '/api/feeds':
-            return self.send(200, feeds(user) + [f for f in external() if user['role'] == 'admin' or f['slug'] in user['grants']])
+            return self.send(200, feeds(user) + [f for f in external() if user['role'] == 'admin' or f['slug'] in user['grants']
+                                                   or 'p:' + f['project'] in user['grants']])
         m = re.fullmatch(r'/api/job/(\w+)', path)
         if m:
             state = job_state(m.group(1))
@@ -176,6 +217,42 @@ class Handler(BaseHTTPRequestHandler):
         if ROLES.get(user['role'], -1) < ROLES['editor']:
             return self.send(403, {'error': 'Только просмотр: создавать и менять фиды нельзя'})
 
+        if path == '/api/projects/create':
+            name = re.sub(r'[<>"]', '', str(body.get('name') or '')).strip()[:60]
+            if not name:
+                return self.send(400, {'error': 'Назови проект'})
+            with PROJECT_LOCK:
+                items = projects()
+                if any(p['name'].lower() == name.lower() and can_use_project(user, p) for p in items):
+                    return self.send(400, {'error': 'Такой проект уже есть'})
+                base = pid = re.sub(r'[^a-z0-9]+', '-', translit(name)).strip('-')[:40] or 'project'
+                n = 2
+                while any(p['id'] == pid for p in items):
+                    pid, n = f'{base}-{n}', n + 1
+                item = {'id': pid, 'name': name, 'owner': user['id']}
+                save_projects(items + [item])
+            return self.send(200, {**item, 'mine': True})
+        m = re.fullmatch(r'/api/projects/([a-z0-9\-]+)/(rename|delete)', path)
+        if m:
+            with PROJECT_LOCK:
+                items = projects()
+                p = next((x for x in items if x['id'] == m.group(1)), None)
+                if not p:
+                    return self.send(404, {'error': 'нет такого проекта'})
+                if not can_use_project(user, p):
+                    return self.send(403, {'error': 'Это не твой проект'})
+                if m.group(2) == 'rename':
+                    name = re.sub(r'[<>"]', '', str(body.get('name') or '')).strip()[:60]
+                    if not name:
+                        return self.send(400, {'error': 'Назови проект'})
+                    p['name'] = name
+                else:
+                    if any(f['project'] == p['id'] for f in feeds() + external()):
+                        return self.send(400, {'error': 'В проекте есть фиды: сначала перенеси или удали их'})
+                    items = [x for x in items if x['id'] != p['id']]
+                save_projects(items)
+            return self.send(200, {'ok': True})
+
         if path == '/api/analyze':
             url = str(body.get('url') or '').strip()
             if not url or len(url) > 1000:
@@ -189,7 +266,11 @@ class Handler(BaseHTTPRequestHandler):
             os.makedirs(JOBS, exist_ok=True)
             opts = os.path.join(JOBS, uuid.uuid4().hex + '.opts')
             with open(opts, 'w', encoding='utf-8') as fh:
-                json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids')}, 'owner': user['id']},
+                project = next((p for p in projects() if p['id'] == str(body.get('project') or '')), None)
+            if not project or not can_use_project(user, project):
+                return self.send(400, {'error': 'Выбери проект, в который положить фид'})
+            json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids')},
+                       'owner': user['id'], 'project': project['id']},
                           fh, ensure_ascii=False)
             return self.send(200, {'job': start(['create', draft, opts])})
 
@@ -200,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
                 json.dump({k: body.get(k) for k in ('draft', 'name', 'city')}, fh, ensure_ascii=False)
             return self.send(200, {'job': start(['match', opts])})
 
-        m = re.fullmatch(r'/api/feeds/([a-z0-9\-]+)/(refresh|delete)', path)
+        m = re.fullmatch(r'/api/feeds/([a-z0-9\-]+)/(refresh|delete|move)', path)
         if m and SLUG.match(m.group(1)):
             slug, action = m.groups()
             spec = os.path.join(DATA, 'feeds', slug + '.json')
@@ -209,6 +290,17 @@ class Handler(BaseHTTPRequestHandler):
             with open(spec, encoding='utf-8') as fh:
                 if not can_edit(user, json.load(fh)):
                     return self.send(403, {'error': 'Это не твой фид'})
+            if action == 'move':           # перенести фид в другой проект
+                project = next((p for p in projects() if p['id'] == str(body.get('project') or '')), None)
+                if not project or not can_use_project(user, project):
+                    return self.send(400, {'error': 'Нет такого проекта'})
+                with open(spec, encoding='utf-8') as fh:
+                    s = json.load(fh)
+                s['project'] = project['id']
+                with open(spec + '.tmp', 'w', encoding='utf-8') as fh:
+                    json.dump(s, fh, ensure_ascii=False)
+                os.replace(spec + '.tmp', spec)
+                return self.send(200, {'ok': True})
             if action == 'refresh':
                 return self.send(200, {'job': start(['refresh', slug])})
             os.remove(spec)

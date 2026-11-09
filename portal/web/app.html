@@ -28,6 +28,13 @@ aside{width:248px;background:var(--surface);border-right:1px solid var(--line);d
 .item:hover{color:var(--ink);background:var(--surface-2)}
 .item[aria-current="page"]{color:var(--ink);background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
 .item .ext{margin-left:auto;width:14px;height:14px;opacity:.6}
+.item .chev{margin-left:auto;width:14px;height:14px;opacity:.6;transition:transform .15s}
+.open>.item .chev{transform:rotate(180deg)}
+.sub{display:none;padding:2px 0 4px}
+.open>.sub{display:block}
+.sub .item{height:34px;padding-left:44px;font-size:14px}
+.sub .item[aria-current="page"]{box-shadow:inset 3px 0 0 var(--accent)}
+.mini .sub,.mini .item .chev{display:none!important}
 .mini .item span,.mini .item .ext{display:none}
 .mini .item{justify-content:center;padding:0}
 .spacer{flex:1}
@@ -85,9 +92,13 @@ code{font-size:13px;word-break:break-all;background:var(--surface-2);padding:2px
   <div class="top"><a class="logo" href="/">Feed Platform</a>
     <button class="icon-btn" id="collapse" aria-label="Свернуть меню"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button></div>
   <nav id="nav" aria-label="Сервисы">
-    <a class="item" href="#feedgen" title="Генератор фидов"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M4 12h16M4 18h12"/><circle cx="19" cy="6" r="1.6" fill="currentColor"/></svg><span>Генератор фидов</span></a>
+    <div class="fold" id="feedFold"><a class="item" href="#feedgen/feeds" id="feedParent" title="Генератор фидов"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M4 12h16M4 18h12"/><circle cx="19" cy="6" r="1.6" fill="currentColor"/></svg><span>Генератор фидов</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></a>
+      <div class="sub"><a class="item" href="#feedgen/feeds"><span>Мои фиды</span></a><a class="item" href="#feedgen/create" id="navCreate"><span>Создать фид</span></a></div></div>
     <a class="item" href="#map" title="Карта проектов"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg><span>Карта проектов</span></a>
+    <div class="group">Другие сервисы</div>
     <a class="item" href="#analysis" title="Конкурентный анализ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5-5"/></svg><span>Конкурентный анализ</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+    <a class="item" href="https://lot-monitor.advelop-data.ru/" target="_blank" rel="noopener" title="Лот-монитор"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-5 4 4 8-8"/><path d="M15 8h5v5"/></svg><span>Лот-монитор</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+    <a class="item" href="https://needfeed.ru/" target="_blank" rel="noopener" title="NeedFeed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/></svg><span>NeedFeed</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
     <div id="adminNav" hidden>
       <div class="group">Админка</div>
       <a class="item" href="#admin/feeds" title="Все фиды"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>Фиды</span></a>
@@ -118,6 +129,8 @@ function drawMe(){ava($('meAva'),me);$('meName').textContent=fullName(me);$('meM
 
 // меню
 $('collapse').onclick=()=>{const m=document.documentElement.classList.toggle('mini');try{localStorage.setItem('sm-side',m?'mini':'')}catch(e){}};
+// клик по «Генератор фидов» раскрывает подпункты и открывает «Мои фиды»
+$('feedParent').addEventListener('click',e=>{const f=$('feedFold');if(location.hash.startsWith('#feedgen')&&!document.documentElement.classList.contains('mini')){e.preventDefault();f.classList.toggle('open')}});
 $('logout').onclick=async()=>{await api('/api/logout',{});location.href='/login'};
 
 // окно-диалог: вопрос, поля, кнопки
@@ -130,12 +143,17 @@ const frames={};
 function frame(key,src){main.querySelectorAll(':scope>*').forEach(x=>x.hidden=true);
  if(!frames[key]){const f=document.createElement('iframe');f.src=src;f.title=key;frames[key]=f;main.append(f)}frames[key].hidden=false}
 function page(html){main.querySelectorAll(':scope>iframe').forEach(x=>x.hidden=true);let p=main.querySelector('.page');if(!p){p=document.createElement('div');p.className='page';main.append(p)}p.hidden=false;p.innerHTML=html;main.scrollTop=0;return p}
+// фреймы генератора: при возврате в «Мои фиды» список перечитывается
+function feedFrame(view){const key='feedgen-'+view,had=!!frames[key];frame(key,'/feedgen/?view='+view);
+ if(had&&view==='feeds')try{frames[key].contentWindow.location.reload()}catch(e){}}
 const routes={
- feedgen:()=>frame('feedgen','/feedgen/'),
+ 'feedgen/feeds':()=>feedFrame('feeds'),'feedgen/create':()=>feedFrame('create'),feedgen:()=>location.replace('#feedgen/feeds'),
  map:()=>frame('map','/map/'),
  analysis:analysis,profile:profile,'admin/users':users,'admin/feeds':feedsAdmin};
-function route(){const k=location.hash.slice(1)||'feedgen',fn=routes[k]||routes.feedgen;
- document.querySelectorAll('#nav .item, .me').forEach(a=>a.getAttribute('href')==='#'+k?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+function route(){const k=location.hash.slice(1)||'feedgen/feeds',fn=routes[k]||routes['feedgen/feeds'];
+ document.querySelectorAll('#nav .sub .item, #nav > .item, #adminNav .item, .me').forEach(a=>a.getAttribute('href')==='#'+k?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+ const inFeed=k.startsWith('feedgen');if(inFeed)$('feedFold').classList.add('open');
+ $('feedParent').toggleAttribute('aria-current',inFeed&&document.documentElement.classList.contains('mini'));
  if((k.startsWith('admin')&&me.role!=='admin'))return location.hash='#feedgen';fn()}
 addEventListener('hashchange',route);
 
@@ -246,22 +264,27 @@ async function users(){
  load()}
 
 async function feedsAdmin(){
- const p=page(`<h1>Все фиды</h1><p class="muted">Кому какой фид виден. Владелец может его править; кому дан просмотр — только копировать ссылки.</p><div class="card scroll"><table><thead><tr><th>Фид</th><th>Владелец</th><th>Просмотр</th><th></th></tr></thead><tbody id="fl"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody></table></div>`);
- async function load(){const [feeds,people]=await Promise.all([api('/api/admin/feeds'),api('/api/users')]);
+ const p=page(`<h1>Все фиды</h1><p class="muted">Кому что видно. Доступ можно дать на весь проект (все его фиды, в том числе будущие) или на отдельный фид. Владелец фид правит; кому дан просмотр — только копирует ссылки.</p><div class="card scroll"><table><thead><tr><th>Проект и фиды</th><th>Владелец</th><th>Просмотр</th><th></th></tr></thead><tbody id="fl"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody></table></div>`);
+ async function load(){const [feeds,people,projects]=await Promise.all([api('/api/admin/feeds'),api('/api/users'),api('/api/admin/projects')]);
   const byId=Object.fromEntries(people.map(u=>[String(u.id),u]));
-  if(!feeds.length){$('fl').innerHTML='<tr><td colspan="4" class="empty">Фидов пока нет. Их создают в генераторе.</td></tr>';return}
-  $('fl').innerHTML=feeds.map(f=>{const o=byId[f.owner],viewers=people.filter(u=>u.grants.includes(f.slug));
-   return `<tr><td><b>${esc(f.name)}</b><br><small class="muted">${esc(f.slug)} · ${f.files.length} файл(ов)</small></td><td>${o?esc(fullName(o)):'<span class="muted">—</span>'}</td>
-   <td><div class="chips">${viewers.map(u=>`<span class="chip">${esc(fullName(u))}</span>`).join('')||'<span class="muted">никто</span>'}</div></td><td><div class="acts"><button class="btn ghost small" data-slug="${esc(f.slug)}">Доступ</button></div></td></tr>`}).join('');
+  if(!feeds.length&&!projects.length){$('fl').innerHTML='<tr><td colspan="4" class="empty">Фидов пока нет. Их создают в генераторе.</td></tr>';return}
+  const who=key=>people.filter(u=>u.grants.includes(key)),chips=list=>`<div class="chips">${list.map(u=>`<span class="chip">${esc(fullName(u))}</span>`).join('')||'<span class="muted">никто</span>'}</div>`;
+  const groups=projects.map(pr=>[pr,feeds.filter(f=>f.project===pr.id)]),known=new Set(projects.map(pr=>pr.id)),loose=feeds.filter(f=>!known.has(f.project));
+  if(loose.length)groups.push([{id:'',name:'Без проекта'},loose]);
+  $('fl').innerHTML=groups.map(([pr,list])=>`<tr style="background:var(--surface-2)"><td><b style="font-family:var(--display);font-size:15px">${esc(pr.name)}</b><br><small class="muted">${list.length} фид(ов)</small></td><td>${byId[pr.owner]?esc(fullName(byId[pr.owner])):'<span class="muted">—</span>'}</td>
+   <td>${pr.id?chips(who('p:'+pr.id)):''}</td><td><div class="acts">${pr.id?`<button class="btn ghost small" data-slug="p:${esc(pr.id)}" data-title="${esc(pr.name)}">Доступ к проекту</button>`:''}</div></td></tr>`+
+   list.map(f=>{const o=byId[f.owner];return `<tr><td style="padding-left:28px"><b>${esc(f.name)}</b><br><small class="muted">${esc(f.slug)} · ${f.files.length} файл(ов)</small></td><td>${o?esc(fullName(o)):'<span class="muted">—</span>'}</td>
+   <td>${chips(who(f.slug))}</td><td><div class="acts"><button class="btn ghost small" data-slug="${esc(f.slug)}" data-title="${esc(f.name)}">Доступ</button></div></td></tr>`}).join('')).join('');
   $('fl').querySelectorAll('[data-slug]').forEach(b=>b.onclick=()=>{const slug=b.dataset.slug,cand=people.filter(u=>u.role!=='admin');
    if(!cand.length)return alert('Кроме админов, пользователей пока нет');
-   dialog(`<h3>Кто видит фид</h3><p class="muted">${esc(slug)}. Админы видят все фиды.</p><div class="checks">${cand.map(u=>`<label><input type="checkbox" name="u" value="${u.id}" ${u.grants.includes(slug)?'checked':''}> ${esc(fullName(u))} <span class="muted">· ${esc(u.email)}</span></label>`).join('')}</div><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no">Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
+   dialog(`<h3>Кто видит ${slug.startsWith('p:')?'проект':'фид'}</h3><p class="muted">${esc(b.dataset.title||slug)}. Админы видят всё.</p><div class="checks">${cand.map(u=>`<label><input type="checkbox" name="u" value="${u.id}" ${u.grants.includes(slug)?'checked':''}> ${esc(fullName(u))} <span class="muted">· ${esc(u.email)}</span></label>`).join('')}</div><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no">Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
     async f=>{const on=new Set([...f.querySelectorAll('[name=u]:checked')].map(x=>+x.value));
      for(const u of cand){const has=u.grants.includes(slug);if(on.has(u.id)===has)continue;
       await api(`/api/users/${u.id}/grants`,{slugs:on.has(u.id)?[...u.grants,slug]:u.grants.filter(s=>s!==slug)})}}).then(ok=>ok&&load())})}
  load()}
 
 (async()=>{try{me=await api('/api/me')}catch(e){return}drawMe();
+ $('navCreate').hidden=me.role==='viewer';
  if(me.role==='pending'){$('nav').hidden=true;
   page(`<h1>Почти готово</h1><p class="muted">Ты зарегистрирован как ${esc(me.email)}. Админ откроет доступ к сервисам, после этого обнови страницу.</p><div class="card"><p style="margin:0">Пока можно заполнить <a href="#profile">профиль</a>: имя и фото увидят коллеги.</p></div>`);
   addEventListener('hashchange',()=>location.hash==='#profile'?profile():null);if(location.hash==='#profile')profile();return}

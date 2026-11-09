@@ -1106,6 +1106,7 @@ def create(draft_id, options):
     spec['params'] = {**formats.DEFAULTS, **{k: str(v).strip()[:300] for k, v in (options.get('params') or {}).items() if v}}
     spec['ids'] = options.get('ids') or {}
     spec['owner'] = str(options.get('owner') or '')
+    spec['project'] = str(options.get('project') or '')
     keys = spec.get('buildings') or {'': None}
     for platform, ids in spec['ids'].items():     # ID введён вручную: корпуса подберём сами
         if ids.get('complex') and not ids.get('houses'):
