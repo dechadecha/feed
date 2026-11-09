@@ -101,8 +101,9 @@ code{font-size:13px;word-break:break-all;background:var(--surface-2);padding:2px
     <a class="item" href="https://needfeed.ru/" target="_blank" rel="noopener" title="NeedFeed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/></svg><span>NeedFeed</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
     <div id="adminNav" hidden>
       <div class="group">Админка</div>
-      <a class="item" href="#admin/feeds" title="Все фиды"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>Фиды</span></a>
-      <a class="item" href="#admin/settings" title="Настройки"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Настройки</span></a>
+      <a class="item" href="#admin/log" title="Журнал" data-owner><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h11l3 3v13H5z"/><path d="M8 10h8M8 14h8M8 18h5"/></svg><span>Журнал</span></a>
+      <a class="item" href="#admin/feeds" title="Все фиды" data-owner><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>Фиды</span></a>
+      <a class="item" href="#admin/settings" title="Настройки" data-owner><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Настройки</span></a>
       <a class="item" href="#admin/users" title="Пользователи"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/></svg><span>Пользователи</span></a>
     </div>
   </nav>
@@ -118,15 +119,19 @@ code{font-size:13px;word-break:break-all;background:var(--surface-2);padding:2px
 <script>
 const $=id=>document.getElementById(id),main=$('main');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const ROLE={pending:'Ждёт подтверждения',viewer:'Просмотр',editor:'Создание и правка',admin:'Администратор'};
+const ROLE={pending:'Ждёт подтверждения',viewer:'Просмотр',editor:'Создание и правка',admin:'Админ',owner:'Суперадмин'};
+const isOwner=()=>me.role==='owner',isAdmin=()=>me.role==='admin'||me.role==='owner';
+const STAFF=['pending','viewer','editor'];
 let me=null;
-async function api(url,body,raw){const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':raw?'image/jpeg':'application/json'},body:raw?body:JSON.stringify(body)};
+async function api(url,body,raw){try{return await apiRaw(url,body,raw)}catch(x){if(x.message!=='нужен вход')smReport(x.message,url);throw x}}
+async function apiRaw(url,body,raw){const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':raw?'image/jpeg':'application/json'},body:raw?body:JSON.stringify(body)};
  const r=await fetch(url,o);if(r.status===401){location.href='/login?next=/app/';throw new Error('нужен вход')}
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Ошибка '+r.status);return j}
 const fullName=u=>[u.name,u.surname].filter(Boolean).join(' ')||u.email.split('@')[0];
 const initials=u=>(fullName(u).split(/\s+/).map(w=>w[0]).join('').slice(0,2)||'?').toUpperCase();
 function ava(el,u){el.style.backgroundImage=u.avatar?`url("${u.avatar}")`:'';el.textContent=u.avatar?'':initials(u)}
-function drawMe(){ava($('meAva'),me);$('meName').textContent=fullName(me);$('meMail').textContent=ROLE[me.role];$('adminNav').hidden=me.role!=='admin'}
+function drawMe(){ava($('meAva'),me);$('meName').textContent=fullName(me);$('meMail').textContent=ROLE[me.role];$('adminNav').hidden=!isAdmin();
+ document.querySelectorAll('[data-owner]').forEach(a=>a.hidden=!isOwner())}
 
 // меню
 $('collapse').onclick=()=>{const m=document.documentElement.classList.toggle('mini');try{localStorage.setItem('sm-side',m?'mini':'')}catch(e){}};
@@ -150,12 +155,12 @@ function feedFrame(view){const key='feedgen-'+view,had=!!frames[key];frame(key,'
 const routes={
  'feedgen/feeds':()=>feedFrame('feeds'),'feedgen/create':()=>feedFrame('create'),feedgen:()=>location.replace('#feedgen/feeds'),
  map:()=>frame('map','/map/'),
- 'admin/settings':settings,profile:profile,'admin/users':users,'admin/feeds':feedsAdmin};
+ 'admin/settings':settings,'admin/log':journal,profile:profile,'admin/users':users,'admin/feeds':feedsAdmin};
 function route(){const k=location.hash.slice(1)||'feedgen/feeds',fn=routes[k]||routes['feedgen/feeds'];
  document.querySelectorAll('#nav .sub .item, #nav > .item, #adminNav .item, .me').forEach(a=>a.getAttribute('href')==='#'+k?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
  const inFeed=k.startsWith('feedgen');if(inFeed)$('feedFold').classList.add('open');
  $('feedParent').toggleAttribute('aria-current',inFeed&&document.documentElement.classList.contains('mini'));
- if((k.startsWith('admin')&&me.role!=='admin'))return location.hash='#feedgen';fn()}
+ if(k.startsWith('admin')&&!(isOwner()||(isAdmin()&&k==='admin/users')))return location.hash='#feedgen';fn()}
 addEventListener('hashchange',route);
 
 function drawAnalysis(){const a=$('analysisLink');a.hidden=!me.analysis_url;a.href=me.analysis_url||'#'}
@@ -237,14 +242,30 @@ async function devices(){const box=$('devList');if(!box)return;let list;try{list
  box.querySelectorAll('[data-sid]').forEach(b=>b.onclick=async()=>{await api('/api/sessions/revoke',{id:b.dataset.sid});devices()});
  const all=box.querySelector('#allOut');if(all)all.onclick=async()=>{await api('/api/sessions/revoke',{all:true});devices()}}
 
+const KIND={login:'Входы',action:'Действия',open:'Открытие разделов',error:'Ошибки',security:'Безопасность',admin:'Админ'};
+async function journal(){
+ const p=page(`<h1>Журнал</h1><p class="muted">Кто что делал в кабинете и где ловил ошибки. Хранится 90 дней, видит только суперадмин.</p>
+  <div class="card"><div class="row"><select id="jk"><option value="">Все события</option>${Object.entries(KIND).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
+  <select id="ju"><option value="">Все люди</option></select><input id="jq" placeholder="Поиск по тексту" style="flex:1 1 200px"></div>
+  <div class="scroll mt"><table><thead><tr><th>Когда</th><th>Кто</th><th>Что</th><th>Где и подробности</th></tr></thead><tbody id="jl"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody></table></div></div>`);
+ const people=await api('/api/users');$('ju').append(...people.map(u=>new Option(fullName(u)+' · '+u.email,u.email)));
+ const tone={error:'color:var(--err)',security:'color:var(--warn)'};
+ async function load(){const q=new URLSearchParams({kind:$('jk').value,user:$('ju').value,q:$('jq').value.trim()});
+  const list=await api('/api/admin/events?'+q);
+  $('jl').innerHTML=list.length?list.map(e=>`<tr><td style="white-space:nowrap">${new Date(e.at*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'})}</td>
+   <td>${esc(e.email||'—')}<br><small class="muted">${esc(e.ip)}</small></td><td style="${tone[e.kind]||''}"><b>${esc(e.what)}</b><br><small class="muted">${KIND[e.kind]||e.kind}</small></td>
+   <td><small>${esc(e.page)}${e.detail?`<br><span class="muted" style="white-space:pre-wrap">${esc(e.detail.slice(0,400))}</span>`:''}</small></td></tr>`).join('')
+   :'<tr><td colspan="4" class="empty">Ничего не нашлось</td></tr>'}
+ let t;$('jk').onchange=$('ju').onchange=load;$('jq').oninput=()=>{clearTimeout(t);t=setTimeout(load,300)};load()}
+
 async function users(){
- const p=page(`<h1>Пользователи</h1><p class="muted">Кто имеет доступ к кабинету. Новые люди регистрируются сами на <code>/register</code> и ждут здесь, пока ты не выберешь им роль. Удалённый человек сразу теряет вход, его фиды переходят тебе.</p>
-  <div class="cards"><form class="card" id="add"><h2>Добавить</h2>
+ const p=page(`<h1>Пользователи</h1><p class="muted">${isOwner()?'Кто имеет доступ к кабинету. Новые люди регистрируются сами на <code>/register</code> и ждут здесь, пока ты не выберешь им роль. Удалённый человек сразу теряет вход, его фиды переходят тебе.':'Сотрудники кабинета: можно задать пароль, выдать ссылку сброса, сбросить 2FA или удалить. Роли и доступы меняет суперадмин.'}</p>
+  <div class="cards"><form class="card" id="add" ${isOwner()?'':'hidden'}><h2>Добавить</h2>
    <div class="row"><input id="ae" type="email" placeholder="Почта" required><input id="an" placeholder="Имя" maxlength="40"><input id="as" placeholder="Фамилия" maxlength="40"></div>
    <div class="row mt"><select id="ar">${Object.entries(ROLE).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select><input id="ap" type="text" placeholder="Пароль: 8+ символов, Aa и цифра (пусто — ссылка)" autocomplete="off"><button class="btn">Добавить</button></div>
-   <p class="muted" style="font-size:13px;margin:10px 0 0"><b>Просмотр</b> — видит фиды, к которым дали доступ, и копирует ссылки. <b>Создание и правка</b> — создаёт и удаляет свои фиды. <b>Администратор</b> — всё, включая пользователей и карту.</p>
+   <p class="muted" style="font-size:13px;margin:10px 0 0"><b>Просмотр</b> — видит фиды, к которым дали доступ, и копирует ссылки. <b>Создание и правка</b> — создаёт и удаляет свои фиды. <b>Админ</b> — видит пользователей, меняет пароли, сбрасывает и удаляет сотрудников, в сервисах как «Создание и правка». <b>Суперадмин</b> — всё: роли, доступы, настройки, журнал, правка карты.</p>
    <div class="note mt" hidden></div></form>
-  <div class="card scroll"><table><thead><tr><th>Человек</th><th>Роль</th><th>Доступ к фидам</th><th></th></tr></thead><tbody id="ul"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody></table></div></div>`);
+  <div class="card scroll"><table><thead><tr><th>Человек</th><th>Роль</th><th>Доступ к фидам</th><th>Вход / активность</th><th></th></tr></thead><tbody id="ul"><tr><td colspan="5" class="muted">Загружаю…</td></tr></tbody></table></div></div>`);
  const add=p.querySelector('#add');
  add.onsubmit=async e=>{e.preventDefault();const n=add.querySelector('.note');
   try{const r=await api('/api/users/create',{email:$('ae').value,name:$('an').value,surname:$('as').value,role:$('ar').value,password:$('ap').value});add.reset();
@@ -252,14 +273,15 @@ async function users(){
   catch(x){n.className='note err mt';n.textContent=x.message;n.hidden=false}};
  async function load(){const list=await api('/api/users');$('ul').innerHTML=list.map(u=>`<tr data-id="${u.id}" class="${u.role==='pending'?'pending':''}">
    <td><div class="who"><span class="ava" data-ava></span><div><b>${esc(fullName(u))}</b><small>${esc(u.email)}${u.twofa?' · 2FA':''}</small></div></div></td>
-   <td><select data-role ${u.id===me.id?'disabled title="Свою роль поменять нельзя"':''}>${Object.entries(ROLE).map(([k,v])=>`<option value="${k}" ${k===u.role?'selected':''}>${v}</option>`).join('')}</select></td>
-   <td>${u.role==='admin'?'<span class="chip role-admin">все фиды</span>':`<div class="chips">${u.grants.map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="muted">—</span>'}</div>`}</td>
-   <td><div class="acts"><button class="btn ghost small" data-pass>Задать пароль</button><button class="btn ghost small" data-link>Ссылка сброса</button>${u.twofa?'<button class="btn ghost small" data-tfa>Сбросить 2FA</button>':''}${u.id===me.id?'':'<button class="btn danger small" data-del>Удалить</button>'}</div></td></tr>`).join('');
+   <td>${isOwner()?`<select data-role ${u.id===me.id?'disabled title="Свою роль поменять нельзя"':''}>${Object.entries(ROLE).map(([k,v])=>`<option value="${k}" ${k===u.role?'selected':''}>${v}</option>`).join('')}</select>`:`<span class="chip ${u.role==='owner'||u.role==='admin'?'role-admin':''}">${ROLE[u.role]}</span>`}</td>
+   <td>${u.role==='owner'?'<span class="chip role-admin">все фиды</span>':`<div class="chips">${u.grants.map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="muted">—</span>'}</div>`}</td>
+   <td><small>вход: ${when(u.last_login)}<br><span class="muted">активность: ${when(u.last_seen)}</span></small></td>
+   <td><div class="acts">${(isOwner()||STAFF.includes(u.role))&&u.id!==me.id?`<button class="btn ghost small" data-pass>Задать пароль</button><button class="btn ghost small" data-link>Ссылка сброса</button>${u.twofa?'<button class="btn ghost small" data-tfa>Сбросить 2FA</button>':''}<button class="btn danger small" data-del>Удалить</button>`:''}</div></td></tr>`).join('');
   $('ul').querySelectorAll('tr').forEach((tr,i)=>{const u=list[i];ava(tr.querySelector('[data-ava]'),u);
-   tr.querySelector('[data-role]').onchange=async e=>{try{await api(`/api/users/${u.id}/role`,{role:e.target.value});load()}catch(x){alert(x.message);load()}};
-   tr.querySelector('[data-pass]').onclick=()=>dialog(`<h3>Новый пароль</h3><p class="muted">Для ${esc(u.email)}. Он выйдет на всех устройствах.</p><input name="p" type="text" minlength="8" required autocomplete="off" placeholder="8+ символов, Aa и цифра"><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no" formnovalidate>Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
+   const rs=tr.querySelector('[data-role]');if(rs)rs.onchange=async e=>{try{await api(`/api/users/${u.id}/role`,{role:e.target.value});load()}catch(x){alert(x.message);load()}};
+   const pb=tr.querySelector('[data-pass]');if(pb)pb.onclick=()=>dialog(`<h3>Новый пароль</h3><p class="muted">Для ${esc(u.email)}. Он выйдет на всех устройствах.</p><input name="p" type="text" minlength="8" required autocomplete="off" placeholder="8+ символов, Aa и цифра"><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no" formnovalidate>Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
      f=>api(`/api/users/${u.id}/password`,{password:f.p.value}));
-   tr.querySelector('[data-link]').onclick=async()=>{try{const r=await api(`/api/users/${u.id}/link`,{});
+   const lb=tr.querySelector('[data-link]');if(lb)lb.onclick=async()=>{try{const r=await api(`/api/users/${u.id}/link`,{});
      dialog(`<h3>Ссылка для сброса</h3><p class="muted">${r.sent?'Отправили на '+esc(u.email)+'. ':'Почта не подключена, передай ссылку сам. '}Действует 3 дня.</p><code>${esc(r.link)}</code><div class="row"><button class="btn" value="no">Готово</button></div>`)}catch(x){alert(x.message)}};
    const tfa=tr.querySelector('[data-tfa]');if(tfa)tfa.onclick=()=>dialog(`<h3>Сбросить двухфакторный вход?</h3><p class="muted">Для ${esc(u.email)}: например, потерян телефон и запасные коды. Человек войдёт по паролю и включит 2FA заново.</p><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no">Отмена</button><button class="btn" value="ok">Сбросить</button></div>`,
      ()=>api(`/api/users/${u.id}/reset2fa`,{})).then(ok=>ok&&load());
@@ -279,7 +301,7 @@ async function feedsAdmin(){
    <td>${pr.id?chips(who('p:'+pr.id)):''}</td><td><div class="acts">${pr.id?`<button class="btn ghost small" data-slug="p:${esc(pr.id)}" data-title="${esc(pr.name)}">Доступ к проекту</button>`:''}</div></td></tr>`+
    list.map(f=>{const o=byId[f.owner];return `<tr><td style="padding-left:28px"><b>${esc(f.name)}</b><br><small class="muted">${esc(f.slug)} · ${f.files.length} файл(ов)</small></td><td>${o?esc(fullName(o)):'<span class="muted">—</span>'}</td>
    <td>${chips(who(f.slug))}</td><td><div class="acts"><button class="btn ghost small" data-slug="${esc(f.slug)}" data-title="${esc(f.name)}">Доступ</button></div></td></tr>`}).join('')).join('');
-  $('fl').querySelectorAll('[data-slug]').forEach(b=>b.onclick=()=>{const slug=b.dataset.slug,cand=people.filter(u=>u.role!=='admin');
+  $('fl').querySelectorAll('[data-slug]').forEach(b=>b.onclick=()=>{const slug=b.dataset.slug,cand=people.filter(u=>u.role!=='owner');
    if(!cand.length)return alert('Кроме админов, пользователей пока нет');
    dialog(`<h3>Кто видит ${slug.startsWith('p:')?'проект':'фид'}</h3><p class="muted">${esc(b.dataset.title||slug)}. Админы видят всё.</p><div class="checks">${cand.map(u=>`<label><input type="checkbox" name="u" value="${u.id}" ${u.grants.includes(slug)?'checked':''}> ${esc(fullName(u))} <span class="muted">· ${esc(u.email)}</span></label>`).join('')}</div><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no">Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
     async f=>{const on=new Set([...f.querySelectorAll('[name=u]:checked')].map(x=>+x.value));

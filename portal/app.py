@@ -35,7 +35,16 @@ SITE = os.environ.get('PORTAL_URL', 'https://example.invalid').rstrip('/')
 FEEDGEN = os.environ.get('FEEDGEN_INTERNAL', 'http://127.0.0.1:8095')
 COOKIE = 'sm_session'
 SESSION_DAYS = 30
-ROLES = ('pending', 'viewer', 'editor', 'admin')   # pending: зарегистрировался сам, ждёт админа
+# pending — зарегистрировался сам, ждёт подтверждения;
+# admin — «куцый» админ: видит пользователей, меняет им пароли, сбрасывает, удаляет (только сотрудников);
+# owner — суперадмин: всё, включая журнал, настройки, доступы, роли и правку карты.
+ROLES = ('pending', 'viewer', 'editor', 'admin', 'owner')
+STAFF = ('pending', 'viewer', 'editor')       # с кем может работать обычный админ
+
+
+def tool_role(role):
+    """Роль для инструментов: всё видит только суперадмин, обычный админ там — как сотрудник."""
+    return 'admin' if role == 'owner' else 'editor' if role == 'admin' else role
 EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@(?=.{4,190}$)([A-Za-z0-9а-яё](?:[A-Za-z0-9а-яё-]{0,61}[A-Za-z0-9а-яё])?\.)+[A-Za-zа-яё]{2,24}$", re.I)
 NAME = re.compile(r'^[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)?$')   # только буквы, двойное имя через дефис
 LOCK = threading.Lock()
@@ -54,12 +63,18 @@ def db():
     create table if not exists grants(user_id integer not null, slug text not null, primary key(user_id, slug));
     create table if not exists settings(key text primary key, value text not null);
     create table if not exists attempts(key text not null, at integer not null);
+    create table if not exists events(id integer primary key, at integer not null, user_id integer, email text default '',
+      kind text not null, what text not null, detail text default '', page text default '', ip text default '', ua text default '');
+    create index if not exists events_at on events(at);
     ''')
     # миграции: колонки, которых не было в первых версиях
     have = {r['name'] for r in con.execute('pragma table_info(sessions)')}
     for col, kind in (('created', 'integer default 0'), ('seen', 'integer default 0'), ('ip', "text default ''"), ('ua', "text default ''")):
         if col not in have:
             con.execute(f'alter table sessions add column {col} {kind}')
+    if not con.execute("select 1 from users where role='owner'").fetchone():
+        con.execute("update users set role='owner' where id=(select min(id) from users where role='admin')")
+        con.commit()
     have = {r['name'] for r in con.execute('pragma table_info(users)')}
     for col, kind in (('totp', "text default ''"), ('totp_pending', "text default ''"), ('totp_step', 'integer default 0'),
                       ('recovery', "text default ''")):
@@ -136,6 +151,34 @@ def use_recovery(con, u, code):
     hashes.remove(h)
     con.execute('update users set recovery=? where id=?', (','.join(hashes), u['id']))
     return True
+
+
+# --- журнал: кто что делал и где ловил ошибки. Хранится 90 дней ---
+EVENT_DAYS = 90
+# адреса инструментов -> понятное действие
+ACTIONS = [
+    (re.compile(r'^/feedgen/api/analyze'), 'Генератор: поиск квартир по ссылке'),
+    (re.compile(r'^/feedgen/api/match'), 'Генератор: подбор ЖК в справочниках'),
+    (re.compile(r'^/feedgen/api/create'), 'Генератор: сборка нового фида'),
+    (re.compile(r'^/feedgen/api/feeds/([\w-]+)/refresh'), 'Генератор: обновление фида {0}'),
+    (re.compile(r'^/feedgen/api/feeds/([\w-]+)/delete'), 'Генератор: удаление фида {0}'),
+    (re.compile(r'^/feedgen/api/feeds/([\w-]+)/move'), 'Генератор: перенос фида {0} в другой проект'),
+    (re.compile(r'^/feedgen/api/projects/create'), 'Генератор: новый проект'),
+    (re.compile(r'^/feedgen/api/projects/([\w-]+)/delete'), 'Генератор: удаление проекта {0}'),
+    (re.compile(r'^/feedgen/api/projects/([\w-]+)/rename'), 'Генератор: переименование проекта {0}'),
+    (re.compile(r'^/map/api/plots/(\d+)'), 'Карта: правка объекта {0}'),
+]
+OPENS = [(re.compile(r'^/feedgen/(\?view=create)'), 'Открыл «Создать фид»'), (re.compile(r'^/feedgen/(\?view=feeds)?$'), 'Открыл «Мои фиды»'),
+         (re.compile(r'^/map/$'), 'Открыл карту проектов')]
+
+
+def log_event(con, kind, what, user=None, email='', detail='', page='', ip='', ua=''):
+    con.execute('insert into events(at, user_id, email, kind, what, detail, page, ip, ua) values(?,?,?,?,?,?,?,?,?)',
+                (int(time.time()), user['id'] if user else None, (user['email'] if user else email)[:200], kind,
+                 what[:200], str(detail)[:2000], page[:300], ip[:45], ua[:300]))
+    if secrets.randbelow(100) == 0:
+        con.execute('delete from events where at<?', (int(time.time()) - EVENT_DAYS * 86400,))
+    con.commit()
 
 
 def public(u):
@@ -257,14 +300,14 @@ def reset_link(con, user_id, hours=24):
 def feedgen(path, body, user):
     req = urllib.request.Request(FEEDGEN + path, data=json.dumps(body).encode() if body is not None else None,
                                  headers={'Content-Type': 'application/json', 'X-User-Id': str(user['id']),
-                                          'X-User-Role': user['role'], 'X-User-Grants': ''})
+                                          'X-User-Role': 'admin', 'X-User-Grants': ''})   # портал спрашивает от имени системы
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.loads(r.read())
 
 
 # Что требует какой роли сверх «вошёл». Остальное — любой вошедший.
 RULES = [
-    (re.compile(r'^/map/'), lambda method: 'admin' if method not in ('GET', 'HEAD') else None),
+    (re.compile(r'^/map/'), lambda method: 'owner' if method not in ('GET', 'HEAD') else None),
 ]
 
 
@@ -300,6 +343,9 @@ class Handler(BaseHTTPRequestHandler):
             con.execute('update sessions set seen=?, ip=? where token=? and seen<?', (now, self.ip()[:45], key, now - 300))
             con.commit()
         return row, key
+
+    def event(self, con, kind, what, user=None, email='', detail='', page=''):
+        log_event(con, kind, what, user, email, detail, page, self.ip(), self.headers.get('User-Agent') or '')
 
     def new_session(self, con, user_id):
         token, now = secrets.token_urlsafe(32), int(time.time())
@@ -340,8 +386,20 @@ class Handler(BaseHTTPRequestHandler):
                         need = rule(self.headers.get('X-Original-Method') or 'GET')
                 if need and ROLES.index(user['role']) < ROLES.index(need):
                     return self.send(403, {'error': 'не хватает прав'})
+                uri, method = self.headers.get('X-Original-URI') or '', self.headers.get('X-Original-Method') or 'GET'
+                if method not in ('GET', 'HEAD'):
+                    for rx, text in ACTIONS:
+                        m = rx.match(uri)
+                        if m:
+                            self.event(con, 'action', text.format(*m.groups()), user, page=uri.split('?')[0])
+                            break
+                else:
+                    for rx, text in OPENS:
+                        if rx.match(uri):
+                            self.event(con, 'open', text, user, page=uri)
+                            break
                 grants = ','.join(r['slug'] for r in con.execute('select slug from grants where user_id=?', (user['id'],)))
-                return self.send(200, b'', 'text/plain', [('X-User-Id', str(user['id'])), ('X-User-Role', user['role']),
+                return self.send(200, b'', 'text/plain', [('X-User-Id', str(user['id'])), ('X-User-Role', tool_role(user['role'])),
                                                            ('X-User-Grants', grants)])
             if path == '/api/me':
                 if not user:
@@ -365,22 +423,39 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, [{'id': r['token'][:16], 'current': r['token'] == key, 'created': r['created'],
                                         'seen': r['seen'], 'ip': r['ip'], 'ua': r['ua']} for r in rows])
             if path == '/api/users':
-                if not user or user['role'] != 'admin':
+                if not user or user['role'] not in ('admin', 'owner'):
                     return self.send(403, {'error': 'только для админа'})
                 users = [public(u) for u in con.execute("select * from users order by role<>'pending', created")]
                 grants = {}
                 for r in con.execute('select user_id, slug from grants'):
                     grants.setdefault(r['user_id'], []).append(r['slug'])
+                last_login = dict(con.execute("select user_id, max(at) from events where kind='login' group by user_id").fetchall())
+                last_seen = dict(con.execute('select user_id, max(seen) from sessions group by user_id').fetchall())
                 for u in users:
                     u['grants'] = grants.get(u['id'], [])
+                    u['last_login'], u['last_seen'] = last_login.get(u['id']), last_seen.get(u['id'])
                 return self.send(200, users)
+            if path == '/api/admin/events':
+                if not user or user['role'] != 'owner':
+                    return self.send(403, {'error': 'только для суперадмина'})
+                from urllib.parse import parse_qs, urlsplit
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                where, args = ['1=1'], []
+                if q.get('kind'):
+                    where.append('kind = ?'); args.append(q['kind'])
+                if q.get('user'):
+                    where.append('email = ?'); args.append(q['user'])
+                if q.get('q'):
+                    where.append('(what like ? or detail like ? or page like ?)'); args += [f'%{q["q"]}%'] * 3
+                rows = con.execute(f'select * from events where {" and ".join(where)} order by at desc limit 300', args)
+                return self.send(200, [dict(r) for r in rows])
             if path == '/api/admin/projects':
-                if not user or user['role'] != 'admin':
-                    return self.send(403, {'error': 'только для админа'})
+                if not user or user['role'] != 'owner':
+                    return self.send(403, {'error': 'только для суперадмина'})
                 return self.send(200, feedgen('/api/projects', None, user))
             if path == '/api/admin/feeds':
-                if not user or user['role'] != 'admin':
-                    return self.send(403, {'error': 'только для админа'})
+                if not user or user['role'] != 'owner':
+                    return self.send(403, {'error': 'только для суперадмина'})
                 return self.send(200, feedgen('/api/feeds', None, user))
             # страницы
             pages = {'/': 'index.html', '/login': 'login.html', '/reset': 'reset.html', '/register': 'login.html'}
@@ -442,6 +517,7 @@ class Handler(BaseHTTPRequestHandler):
             # хэш считаем всегда: по времени ответа нельзя понять, есть ли такая почта
             ok = check_pw(password[:128], u['pass'] if u and u['pass'] else hash_pw('x'))
             if not u or not u['pass'] or not ok:
+                self.event(con, 'security', 'Неудачный вход: неверная почта или пароль', email=email)
                 return self.send(401, {'error': 'Неверная почта или пароль'})
             if u['totp']:
                 code = body.get('code')
@@ -451,11 +527,12 @@ class Handler(BaseHTTPRequestHandler):
                 if step:
                     con.execute('update users set totp_step=? where id=?', (step, u['id']))
                 elif not use_recovery(con, u, code):
-                    con.commit()
+                    self.event(con, 'security', 'Неудачный вход: неверный код 2FA', u)
                     return self.send(401, {'error': 'Код не подошёл', 'need_code': True})
             token = self.new_session(con, u['id'])
             con.execute('delete from sessions where expires<?', (now,))
             con.commit()
+            self.event(con, 'login', 'Вход' + (' с кодом 2FA' if u['totp'] else ''), u)
             return self.send(200, public(u), headers=[self.cookie(token, SESSION_DAYS * 86400)])
         if path == '/api/register':
             email = clean_email(body.get('email'))
@@ -473,6 +550,7 @@ class Handler(BaseHTTPRequestHandler):
                               (email, name, surname, hash_pw(body['password']), now))
             token = self.new_session(con, cur.lastrowid)
             con.commit()
+            self.event(con, 'login', 'Регистрация', email=email, detail=f'{name} {surname}')
             who = f'{name} {surname}'.strip()
             self.later(email, 'Заявка в Feed Platform получена', letter(
                 f'{name}, заявка получена',
@@ -481,7 +559,7 @@ class Handler(BaseHTTPRequestHandler):
                  'Когда доступ откроется, мы пришлём отдельное письмо. Пока можно зайти в кабинет и заполнить профиль.'],
                 ('Открыть кабинет', f'{SITE}/app/'),
                 'Если ты не регистрировался, просто проигнорируй письмо: без подтверждения админа доступа не будет.'))
-            for a in con.execute("select email from users where role='admin'"):
+            for a in con.execute("select email from users where role in ('admin', 'owner')"):
                 self.later(a['email'], f'Новая регистрация: {who}', letter(
                     'Новая регистрация',
                     [f'{who} ({email}) зарегистрировался и ждёт подтверждения.',
@@ -518,8 +596,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': err})
             con.execute('update users set pass=? where id=?', (hash_pw(body['password']), row['user_id']))
             con.execute('delete from resets where user_id=?', (row['user_id'],))
-            target = con.execute('select email from users where id=?', (row['user_id'],)).fetchone()
+            target = con.execute('select * from users where id=?', (row['user_id'],)).fetchone()
             if target:
+                self.event(con, 'security', 'Задал пароль по ссылке', target)
                 self.later(target['email'], 'Пароль изменён', self.changed_letter())
             con.execute('delete from sessions where user_id=?', (row['user_id'],))
             con.commit()
@@ -527,7 +606,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if not user:
             return self.send(401, {'error': 'нужен вход'})
+        if path == '/api/log/client':      # ошибка, которую человек увидел в браузере
+            if too_many(con, f'clientlog:{user["id"]}', limit=40, window=600):
+                return self.send(200, {'ok': True})
+            self.event(con, 'error', str(body.get('message') or 'ошибка')[:200], user,
+                       detail=str(body.get('detail') or '')[:2000], page=str(body.get('page') or '')[:300])
+            return self.send(200, {'ok': True})
         if path == '/api/logout':
+            self.event(con, 'login', 'Выход', user)
             con.execute('delete from sessions where token=?', (key,))
             con.commit()
             return self.send(200, {'ok': True}, headers=[self.cookie('', 0)])
@@ -564,6 +650,7 @@ class Handler(BaseHTTPRequestHandler):
                         (step, ','.join(hashlib.sha256(c.encode()).hexdigest() for c in codes), user['id']))
             con.execute('delete from sessions where user_id=? and token<>?', (user['id'], key))
             con.commit()
+            self.event(con, 'security', 'Включил двухфакторный вход', user)
             return self.send(200, {'recovery': [c[:5] + '-' + c[5:] for c in codes]})
         if path == '/api/2fa/disable':
             if not check_pw(str(body.get('password') or '')[:128], user['pass']):
@@ -572,6 +659,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {'error': 'Код не подошёл'})
             con.execute("update users set totp='', totp_pending='', recovery='' where id=?", (user['id'],))
             con.commit()
+            self.event(con, 'security', 'Отключил двухфакторный вход', user)
             return self.send(200, {'ok': True})
         if user['role'] == 'pending' and path not in ('/api/profile',):
             return self.send(403, {'error': 'Доступ откроется, когда админ подтвердит регистрацию'})
@@ -585,15 +673,20 @@ class Handler(BaseHTTPRequestHandler):
             con.execute('delete from sessions where user_id=? and token<>?', (user['id'], key))
             con.commit()
             self.later(user['email'], 'Пароль изменён', self.changed_letter())
+            self.event(con, 'security', 'Сменил пароль', user)
             return self.send(200, {'ok': True})
 
-        if user['role'] != 'admin':
+        if user['role'] not in ('admin', 'owner'):
             return self.send(403, {'error': 'только для админа'})
+        owner = user['role'] == 'owner'
+        if path in ('/api/settings', '/api/users/create') and not owner:
+            return self.send(403, {'error': 'только для суперадмина'})
         if path == '/api/settings':
             url = str(body.get('analysis_url') or '').strip()
             if url and not url.startswith('https://'):
                 return self.send(400, {'error': 'Нужна ссылка https://'})
             con.execute('insert or replace into settings values(?,?)', ('analysis_url', url[:500]))
+            self.event(con, 'admin', 'Админ: изменил ссылку на конкурентный анализ', user)
             con.commit()
             return self.send(200, {'ok': True})
         if path == '/api/users/create':
@@ -615,6 +708,7 @@ class Handler(BaseHTTPRequestHandler):
                                hash_pw(password) if password else '', now))
             con.commit()
             out = {'id': cur.lastrowid}
+            self.event(con, 'admin', f'Админ: добавил {email} ({role})', user)
             if not password:                       # пароль задаст сам по ссылке
                 out['link'] = reset_link(con, cur.lastrowid, hours=72)
                 out['sent'] = self.mail_invite(email, out['link'])
@@ -626,18 +720,24 @@ class Handler(BaseHTTPRequestHandler):
         target = con.execute('select * from users where id=?', (uid,)).fetchone()
         if not target:
             return self.send(404, {'error': 'нет такого пользователя'})
-        admins = con.execute("select count(*) from users where role='admin'").fetchone()[0]
+        owners = con.execute("select count(*) from users where role='owner'").fetchone()[0]
+        if not owner and (action not in ('password', 'link', 'reset2fa', 'delete') or target['role'] not in STAFF):
+            return self.send(403, {'error': 'Это может только суперадмин'})
+        names = {'role': f'роль: {body.get("role")}', 'password': 'задал пароль', 'link': 'выдал ссылку сброса',
+                 'grants': f'доступ: {", ".join(map(str, body.get("slugs") or [])) or "нет"}', 'delete': 'удалил',
+                 'reset2fa': 'сбросил 2FA'}
+        done = lambda: self.event(con, 'admin', f'Админ: {names.get(action, action)} — {target["email"]}', user)
         if action == 'role':
             role = body.get('role')
             if role not in ROLES:
                 return self.send(400, {'error': 'нет такой роли'})
-            if target['role'] == 'admin' and role != 'admin' and admins <= 1:
-                return self.send(400, {'error': 'Должен остаться хотя бы один админ'})
+            if target['role'] == 'owner' and role != 'owner' and owners <= 1:
+                return self.send(400, {'error': 'Должен остаться хотя бы один суперадмин'})
             con.execute('update users set role=? where id=?', (role, uid))
             if target['role'] == 'pending' and role != 'pending':
                 what = {'viewer': 'просмотр фидов, к которым тебе дадут доступ, и карту проектов',
                         'editor': 'создание и правку своих фидов и карту проектов',
-                        'admin': 'все сервисы и управление пользователями'}[role]
+                        'admin': 'сервисы и управление сотрудниками', 'owner': 'все сервисы и управление'}[role]
                 self.later(target['email'], 'Доступ в Feed Platform открыт', letter(
                     'Доступ открыт',
                     [f'{target["name"] or "Привет"}, администратор подтвердил регистрацию.', f'Тебе доступны {what}.'],
@@ -653,6 +753,7 @@ class Handler(BaseHTTPRequestHandler):
             con.execute('delete from sessions where user_id=?', (uid,))
         elif action == 'link':
             link = reset_link(con, uid, hours=72)
+            done()
             return self.send(200, {'link': link, 'sent': self.mail_invite(target['email'], link, reset=True)})
         elif action == 'grants':
             # фид (slug) или целый проект (p:<id>)
@@ -662,10 +763,12 @@ class Handler(BaseHTTPRequestHandler):
         elif action == 'delete':
             if uid == user['id']:
                 return self.send(400, {'error': 'Себя удалить нельзя'})
-            if target['role'] == 'admin' and admins <= 1:
-                return self.send(400, {'error': 'Должен остаться хотя бы один админ'})
-            try:      # фиды уволенного не ломаются: они переходят тому, кто удаляет
-                feedgen('/api/admin/reassign', {'old': str(uid), 'new': str(user['id'])}, user)
+            if target['role'] == 'owner' and owners <= 1:
+                return self.send(400, {'error': 'Должен остаться хотя бы один суперадмин'})
+            # фиды уволенного не ломаются: они переходят удалившему суперадмину или первому суперадмину
+            heir = user['id'] if owner else con.execute("select min(id) from users where role='owner'").fetchone()[0]
+            try:
+                feedgen('/api/admin/reassign', {'old': str(uid), 'new': str(heir)}, user)
             except OSError as exc:
                 return self.send(502, {'error': f'Генератор не ответил, фиды не переданы: {exc}'})
             for t in ('sessions', 'resets', 'grants'):
@@ -676,6 +779,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         con.commit()
+        done()
         return self.send(200, {'ok': True})
 
     def quiet_mail(self, to, subject, text):
@@ -717,7 +821,7 @@ def cli(args):
             'Почта работает', ['Это проверочное письмо портала Feed Platform.'], ('Открыть кабинет', f'{SITE}/app/'))) else 'почта не настроена')
         return True
     if len(args) >= 2 and args[0] == 'adduser':
-        email, role = args[1].lower(), (args[2] if len(args) > 2 else 'admin')
+        email, role = args[1].lower(), (args[2] if len(args) > 2 else 'owner')
         password = secrets.token_urlsafe(12)
         con = db()
         con.execute('insert or replace into users(email, role, pass, created) values(?,?,?,?)',

@@ -165,6 +165,7 @@ function busy(text) {
 
 function fail(e) {
   busy('');
+  if (window.smReport) smReport(e && e.message || String(e), 'генератор фидов');   // в журнал портала
   $('error').textContent = e.message;
   $('error').hidden = false;
 }
