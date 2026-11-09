@@ -37,11 +37,13 @@ IDS = {'direct_realty': 'yandex', 'realty': 'yandex', 'cian': 'cian', 'avito': '
 
 # Типы лотов. Квартиры и апартаменты принимают все площадки; остальное — только где формат описан
 # в справке: Яндекс Недвижимость (гаражи и коммерция), Директ YRL (гаражи), YML — всё.
-# Циан и Авито для машиномест, кладовых и коммерции — отдельные шаблоны: пока туда только жильё.
+# Циан: машиноместа (garageSale) и ПСН (freeAppointmentObjectSale); кладовых в его справке нет.
+# Авито для машиномест и коммерции — пока только жильё: справку с нашего IP не открыть.
 KINDS = {'flat': 'Квартиры', 'apartment': 'Апартаменты', 'parking': 'Машиноместа', 'storage': 'Кладовые',
          'commercial': 'Коммерция'}
 SUPPORTS = {'yml': set(KINDS), 'direct_yrl': {'flat', 'apartment', 'parking'}, 'direct_realty': {'flat'},
-            'realty': {'flat', 'apartment', 'parking', 'commercial'}, 'cian': {'flat', 'apartment'},
+            'realty': {'flat', 'apartment', 'parking', 'commercial'},
+            'cian': {'flat', 'apartment', 'parking', 'commercial'},
             'avito': {'flat', 'apartment'}}
 
 DEFAULTS = {'seller': 'застройщик', 'deal_status': 'продажа от застройщика', 'sale_type': 'fz214',
@@ -290,8 +292,36 @@ def cian_object(spec, lot, pic):
     return '  <object>\n    ' + '\n    '.join(r) + '\n  </object>'
 
 
+def cian_other(spec, lot, pic):
+    """Машиноместо (garageSale) и помещение свободного назначения (freeAppointmentObjectSale).
+    Кладовых у Циана нет — их сюда не пускает SUPPORTS."""
+    p, name = spec['params'], spec['name']
+    k = lot.get('kind')
+    text = description(lot, name).replace('&', ' и ').replace('№', '')[:3000]
+    if len(text) < 15:
+        text = (text + f' ЖК «{name}».')[:3000]
+    phones = f'<Phones><PhoneSchema><CountryCode>+7</CountryCode>{tag("Number", phone10(p["phone"]))}</PhoneSchema></Phones>'
+    address = tag('Address', ', '.join(x for x in (p.get('city'), p['address']) if x))
+    photo = f'<LayoutPhoto><FullUrl>{escape(pic)}</FullUrl><IsDefault>true</IsDefault></LayoutPhoto>' if pic else ''
+    price = (f'<BargainTerms>{tag("Price", int(lot["price"]))}<Currency>rur</Currency>'
+             f'<ContractType>sale</ContractType></BargainTerms>')
+    if k == 'parking':
+        r = [tag('Category', 'garageSale'), tag('ExternalId', lot['id']), tag('Description', text), address, phones,
+             '<Garage><Type>parkingPlace</Type><Status>ownership</Status></Garage>', tag('TotalArea', lot['area']),
+             photo, f'<Building>{tag("Name", name)}<Parking><Type>underground</Type></Parking></Building>', price]
+    else:
+        floor = int_of(lot.get('floor'))
+        r = [tag('Category', 'freeAppointmentObjectSale'), tag('ExternalId', lot['id']), tag('Description', text),
+             address, phones, tag('TotalArea', lot['area']),
+             tag('FloorNumber', floor) if floor is not None else '', photo,
+             f'<Building>{tag("Name", name)}{tag("FloorsCount", floors_of(lot, p)) if floors_of(lot, p) else ""}'
+             f'{tag("Developer", p["org"]) if p.get("org") else ""}</Building>', price]
+    return '  <object>\n    ' + '\n    '.join(x for x in r if x) + '\n  </object>'
+
+
 def cian_feed(spec, lots, pics):
-    body = '\n'.join(cian_object(spec, l, pics.get(l['id'])) for l in lots)
+    body = '\n'.join((cian_object if (l.get('kind') or 'flat') in ('flat', 'apartment') else cian_other)(
+        spec, l, pics.get(l['id'])) for l in lots)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<feed>\n  <feed_version>2</feed_version>\n{body}\n</feed>\n'
 
 
@@ -360,6 +390,9 @@ def lots_for(fmt, spec, lots, pics):
     for l in lots:
         if fmt == 'realty' and (l.get('kind') or 'flat') not in ('flat', 'apartment'):
             out.append(l)                 # гаражи и коммерция: корпус Яндекса не обязателен
+            continue
+        if fmt == 'cian' and (l.get('kind') or 'flat') not in ('flat', 'apartment'):
+            out.append(l)                 # машиноместа и коммерция у Циана без привязки к корпусу ЖК
             continue
         if fmt != 'avito' and not house_id(spec, platform, l):
             continue

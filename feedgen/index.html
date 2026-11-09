@@ -184,8 +184,8 @@ function cell(tr, value, href) {
 // Типы лотов: квартиры и апартаменты включены сразу, остальное по желанию.
 // Куда какой тип уходит, решает формат: остальные площадки такие лоты просто пропустят.
 const KIND_LABELS = {flat: 'Квартиры', apartment: 'Апартаменты', parking: 'Машиноместа', storage: 'Кладовые', commercial: 'Коммерция'};
-const KIND_WHERE = {apartment: 'все площадки', parking: 'Директ (YML и YRL), Яндекс Недвижимость',
-                    storage: 'только Директ YML', commercial: 'Директ YML, Яндекс Недвижимость'};
+const KIND_WHERE = {apartment: 'все площадки', parking: 'Директ (YML и YRL), Яндекс Недвижимость, Циан',
+                    storage: 'только Директ YML', commercial: 'Директ YML, Яндекс Недвижимость, Циан'};
 function drawKinds(kinds) {
   const box = $('kinds'); box.replaceChildren();
   Object.entries(kinds).forEach(([k, n]) => {
@@ -200,7 +200,7 @@ function chosenKinds() { return [...$('kinds').querySelectorAll('input:checked')
 function noteKinds() {
   const extra = chosenKinds().filter(k => k !== 'flat' && k !== 'apartment');
   $('kindsNote').textContent = extra.length
-    ? extra.map(k => `${KIND_LABELS[k]}: ${KIND_WHERE[k]}`).join('. ') + '. Циан и Авито пока получают только квартиры и апартаменты.'
+    ? extra.map(k => `${KIND_LABELS[k]}: ${KIND_WHERE[k]}`).join('. ') + '. Авито пока получает только квартиры и апартаменты.'
     : 'Квартиры и апартаменты уходят на все отмеченные площадки.';
 }
 
