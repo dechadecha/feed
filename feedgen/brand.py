@@ -374,7 +374,9 @@ def badge(tpl, lot):
         return ''
     if kind == 'finishing':
         text = str(lot.get('finishing') or '').lower()
-        if re.search(r'предчист|white|вайт', text):
+        if re.search(r'white|вайт', text):
+            return 'Отделка White Box'
+        if re.search(r'предчист', text):
             return 'Предчистовая отделка'
         if re.search(r'без отдел|чернов|^нет', text):
             return 'Без отделки'

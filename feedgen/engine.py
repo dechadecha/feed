@@ -755,7 +755,7 @@ def finishing_value(v):
     if not t or t in ('none', 'null', 'нет данных'):
         return None
     for rx, name in ((r'without|^no(finish|ne)?$|безотдел|^нет$|черн|^false$|^0$|shell', 'Без отделки'),
-                     (r'white|вайт|предчист|prefinish|predchist|semi', 'Предчистовая'),
+                     (r'white|вайт', 'White Box'), (r'предчист|prefinish|predchist|semi', 'Предчистовая'),
                      (r'furni|мебел|turnkey|подключ|design|дизайн', 'С отделкой и мебелью'),
                      (r'^fine$|finish|чистов|сотдел|ремонт|^true$|^да$|^1$|^есть$', 'Чистовая')):
         if re.search(rx, t):
