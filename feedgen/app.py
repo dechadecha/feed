@@ -357,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
             os.makedirs(JOBS, exist_ok=True)
             opts = os.path.join(JOBS, uuid.uuid4().hex + '.opts')
             with open(opts, 'w', encoding='utf-8') as fh:
-                json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids', 'kinds')},
+                json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids', 'kinds', 'url_template')},
                            'owner': user['id'], 'project': project['id']}, fh, ensure_ascii=False)
             return self.send(200, {'job': start(['create', draft, opts])})
 

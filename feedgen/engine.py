@@ -109,9 +109,9 @@ _prefer = {}           # хост -> маршрут, который сработ
 DIRECT_TIMEOUT = 15
 
 
-def fetch(url, limit=MAX_PAGE, timeout=40, tries=3, accept='*/*'):
+def fetch(url, limit=MAX_PAGE, timeout=40, tries=3, accept='*/*', body=None, headers=None):
     check_url(url)
-    req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept': accept})
+    req = urllib.request.Request(url, data=body, headers={'User-Agent': UA, 'Accept': accept, **(headers or {})})
     host = urllib.parse.urlsplit(url).hostname
     n = len(_routes)
     last = None
@@ -322,7 +322,82 @@ def load_api(source):
     return records[:MAX_LOTS]
 
 
+# ─── Источники с особым API (GraphQL и т. п.) ───────────────────────────────
+# Описания лежат только на сервере: data/sources.json, список
+# {"host", "code": regex с кодом проекта из ссылки, "url", "query", "variables" ("{code}" подставится),
+#  "path": путь к списку лотов, "page": {"limit": имя, "from": имя, "size": N},
+#  "keep": {поле: значение} — оставить только такие лоты, "lot_url": "https://…/{поле}"}
+
+def adapters():
+    path = os.path.join(DATA, 'sources.json')
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def adapter_for(page_url):
+    host = (urllib.parse.urlsplit(page_url).hostname or '').removeprefix('www.')
+    for a in adapters():
+        if host == a['host']:
+            m = re.search(a['code'], page_url)
+            code = next((g for g in (m.groups() if m else []) if g), None)
+            if code:
+                return a, code
+    return None, None
+
+
+def fill(obj, code):
+    if isinstance(obj, str):
+        return obj.replace('{code}', code)
+    if isinstance(obj, list):
+        return [fill(x, code) for x in obj]
+    if isinstance(obj, dict):
+        return {k: fill(v, code) for k, v in obj.items()}
+    return obj
+
+
+def load_adapter(source):
+    a = next((x for x in adapters() if x['host'] == source['adapter']), None)
+    if not a:
+        raise FeedError('Описание источника пропало с сервера')
+    page = a.get('page') or {}
+    size, start, out = page.get('size') or 500, 0, []
+    while len(out) < MAX_LOTS:
+        variables = fill(a['variables'], source['code'])
+        if page:
+            variables[page['limit']], variables[page['from']] = size, start
+        body = json.dumps({'query': a['query'], 'variables': variables}).encode()
+        data, _, _ = fetch(a['url'], body=body, accept='application/json',
+                           headers={'Content-Type': 'application/json', 'Origin': 'https://' + a['host']})
+        part = dig(json.loads(text_of(data)), a['path'])
+        out += part
+        if not page or len(part) < size:
+            break
+        start += size
+        time.sleep(PAUSE)
+    keep = a.get('keep') or {}
+    out = [r for r in out if all(r.get(k) == v for k, v in keep.items())]
+    for r in out:
+        r['url'] = re.sub(r'\{(\w+)\}', lambda m: str(r.get(m.group(1), '') if m.group(1) != 'code' else source['code']),
+                          a['lot_url'])
+    seen, uniq = set(), []        # API отдаёт один лот несколько раз (подмешивает в разные выдачи)
+    for r in out:
+        if r['url'] not in seen:
+            seen.add(r['url'])
+            uniq.append(r)
+    return uniq[:MAX_LOTS]
+
+
 def discover(page_url):
+    a, code = adapter_for(page_url)
+    if a:
+        source = {'kind': 'adapter', 'adapter': a['host'], 'code': code, 'url': page_url}
+        recs = load_adapter(source)
+        log(f'API сайта: {len(recs)} лотов')
+        if not recs:
+            raise FeedError('API сайта не вернул ни одной квартиры в продаже')
+        return source, recs, ''
     data, _, final = fetch(page_url, limit=MAX_FEED, accept='text/html,application/xml,text/csv,*/*')
     found = from_feed(data)
     if found:
@@ -370,6 +445,8 @@ def from_feed(data):
 
 def load_records(spec):
     source = spec['source']
+    if source['kind'] == 'adapter':
+        return load_adapter(source)
     if source['kind'] == 'feed':
         found = from_feed(fetch(source['url'], limit=MAX_FEED, accept='application/xml,text/csv,*/*')[0])
         if not found:
@@ -405,10 +482,59 @@ HINTS = {
 }
 
 
+# Второй словарь — по «нормализованному» имени: без общего префикса CRM (mcdsoft_, uf_…),
+# camelCase -> snake_case, последняя часть пути. Так roomCount, mcdsoft_number_rooms и
+# section.number понимаются одинаково. Порядок в списке — приоритет.
+NORM_HINTS = {
+    'id': [r'^(guid|uuid|uid|id|property_?id|flat_?id|object_?id|external_?id)$', r'(^|_)(guid|uuid)$', r'(^|_)id$'],
+    'price': [r'^(discount_|sale_|final_|real_)?(price|cost)$', r'^total_?(cost|price)$', r'(^|_)price$', r'cost$', r'цена|стоим'],
+    'oldprice': [r'^(old|base|original|full)_?(price|cost)$', r'без_?скидк'],
+    'area': [r'^(whole_)?(project_)?(total_)?(area|square)(_total)?$', r'whole.*area|total.*area|area_total|общ.*площ',
+             r'^(area|square|sq)$', r'площ'],
+    'rooms': [r'^(rooms?|room_?count|rooms_?count|number_?rooms|rooms_?number|bedrooms|rooms_?amount)$', r'комнат'],
+    'floor': [r'^(floor|floor_?number|floor_?num|number_?floor|level)$', r'^floor_height$', r'^этаж$'],
+    'floors_total': [r'floors?_?(count|total|amount)|number_?(of_)?storeys|storeys|этажност'],
+    'section': [r'^(section|section_?number|section_?num|entrance|porch|подъезд|секция)$', r'section_?(name|number)'],
+    'building': [r'^(building|building_?number|real_?building_?num|house|house_?number|korpus|corpus|корпус)$',
+                 r'build_?number|building_?num|house_?num|корпус'],
+    'number': [r'^(number|flat_?number|apartment_?number|number_?on_?site|num)$'],
+    'plan': [r'^(plan|layout|plan_?image|layout_?image|planirovka)$', r'plan|layout|photo|image|picture'],
+    'url': [r'^(url|link|href|page_?url|lot_?url)$'],
+    'finishing': [r'finish|decoration|отделк|renovation'],
+    'due': [r'(ready|completion|end|finish|deadline)_?(date|year|quarter)?$', r'^due|срок|сдач'],
+}
+
+
+def norm_key(k, prefix=''):
+    k = k.rsplit('.', 1)[-1] if '.' in k else k
+    if prefix and k.startswith(prefix):
+        k = k[len(prefix):]
+    return re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', k).lower()
+
+
+def common_prefix(keys):
+    """Префикс CRM вида «mcdsoft_», если он у большинства полей."""
+    heads = [k.rsplit('.', 1)[-1].split('_', 1)[0] + '_' for k in keys if '_' in k]
+    if not heads:
+        return ''
+    top = max(set(heads), key=heads.count)
+    return top if heads.count(top) >= len(keys) * 0.5 else ''
+
+
 def guess_map(keys):
     out = {}
     for f, pat in HINTS.items():
         out[f] = next((k for k in keys if re.search(pat, k, re.I)), None)
+    prefix = common_prefix(keys)
+    flat_keys = [k for k in keys if '.' not in k] + [k for k in keys if '.' in k]   # свои поля важнее вложенных
+    for f, pats in NORM_HINTS.items():
+        if out.get(f):
+            continue
+        for pat in pats:
+            hit = next((k for k in flat_keys if re.search(pat, norm_key(k, prefix), re.I)), None)
+            if hit:
+                out[f] = hit
+                break
     return out
 
 
@@ -477,6 +603,16 @@ def build_map(flat, page_url, title):
         mapping['area'] = guess.get('area')
     if not mapping['price'] or not mapping['area']:
         raise FeedError('Нашла таблицу, но не смогла определить цену и площадь')
+    # планировка и ссылка — это адреса, а не названия групп планировок
+    for f, rx in (('plan', r'^(https?:)?//|^/|\.(png|jpe?g|svg|webp|gif)(\?|$)'), ('url', r'^(https?:)?//|^/')):
+        if mapping.get(f):
+            vals = [str(r.get(mapping[f]) or '') for r in rows if r.get(mapping[f])]
+            if not vals or sum(bool(re.search(rx, v, re.I)) for v in vals) < len(vals) * 0.8:
+                alt = guess.get(f)
+                ok = alt and alt != mapping[f] and all(re.search(rx, str(r.get(alt) or ''), re.I) for r in rows if r.get(alt))
+                mapping[f] = alt if ok else next((k for k in keys if all(
+                    re.search(rx, str(r.get(k)), re.I) for r in rows if r.get(k)) and any(r.get(k) for r in rows)
+                    and (f != 'plan' or re.search(r'plan|layout|photo|image|pic', k, re.I))), None)
     for f in ('finishing', 'due', 'building', 'section', 'number', 'floor'):
         col = [r.get(mapping[f]) for r in rows] if mapping[f] else []
         junk = any(isinstance(v, (list, dict, bool)) for v in col) or any(
@@ -487,6 +623,14 @@ def build_map(flat, page_url, title):
             if f != 'finishing' and guess.get(f) and guess[f] != col and not any(
                     re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-.+', str(r.get(guess[f]))) for r in rows):
                 mapping[f] = guess[f]
+    # площадь: общая важнее «проектной части» или жилой — берём наибольшую среди полей про общую площадь
+    a = mapping.get('area')
+    totals = [k for k in keys if re.search(r'area|площ', k, re.I) and re.search(r'whole|total|общ|full', k, re.I)
+              and nums(k) and not re.search(r'living|жил|kitchen|кухн|summer|балк', k, re.I)]
+    if totals:
+        best = max(totals, key=lambda k: statistics.mean(nums(k)))
+        if not a or not nums(a) or statistics.mean(nums(best)) > statistics.mean(nums(a)):
+            mapping['area'] = best
     p, o = mapping['price'], mapping['oldprice']
     if o == p:
         mapping['oldprice'] = None
@@ -1025,20 +1169,25 @@ def analyze(url):
     title = (re.search(r'<title[^>]*>(.*?)</title>', html, re.S) or [None, ''])[1].strip()
     flat = [flatten(r) for r in records]
     log(f'нашла {len(flat)} записей, определяю поля')
-    if source['kind'] == 'feed':     # поля фида уже названы как надо, нейросеть не нужна
+    if source['kind'] == 'feed' and source.get('format') in feedin.KNOWN:   # поля уже наши, нейросеть не нужна
         mapping = {f: (f if any(r.get(f) not in (None, '') for r in flat) else None) for f in FIELDS}
         names = [r.get('complex') for r in flat if r.get('complex')]
         project = max(set(names), key=names.count) if names else None
     else:
         mapping, project = build_map(flat, url, title)
+        if source['kind'] == 'feed':           # выгрузка CRM: название ЖК — в поле комплекса
+            key = next((k for k in flat[0] if re.search(r'complex|project|жк', k, re.I) and re.search(r'name|назв', k, re.I)), None)
+            names = [str(r[key]).strip() for r in flat if key and r.get(key)]
+            if names:
+                project = max(set(names), key=names.count).title() if max(set(names), key=names.count).isupper() else max(set(names), key=names.count)
     filt = find_filter(flat, url)
     groups = None if filt else find_groups(flat)
     log('ищу, как открывается страница квартиры')
-    template, confirmed = ((('{url}', True) if mapping.get('url') else (url, False)) if source['kind'] == 'feed'
+    template, confirmed = ((('{' + mapping['url'] + '}', True) if mapping.get('url') else (url, False)) if source['kind'] in ('feed', 'adapter')
                            else find_url_template(mapping, flat, url, html, source))
     host = urllib.parse.urlsplit(url).hostname
-    index = project_index(url) if source['kind'] != 'feed' else {}
-    project = (project_name(flat, filt, index, html) if source['kind'] != 'feed' else None) or project
+    index = project_index(url) if source['kind'] == 'html' or source['kind'] == 'api' else {}
+    project = (project_name(flat, filt, index, html) if html else None) or project
     if groups and index:
         groups['labels'] = {v: index[v] for v in groups['values'] if v in index}
     hints, page_text = page_hints(url, html) if html else ({}, '')
@@ -1064,6 +1213,7 @@ def analyze(url):
             'total': len(records), 'source': source['kind'], 'map': mapping,
             'kinds': {k: n for k in formats.KINDS if (n := sum(1 for l in lots if l['kind'] == k))},
             'url_template': template, 'url_confirmed': confirmed, 'warnings': warnings,
+            'fields': [k for k in flat[0] if len(k) < 60][:80],
             'groups': groups,
             'hints': hints,
             'missing': {'floors': not any(l['floors_total'] for l in lots)},
@@ -1220,6 +1370,11 @@ def create(draft_id, options):
     problems = formats.preflight(spec)
     if problems:
         raise FeedError('. '.join(problems))
+    tpl = str(options.get('url_template') or '').strip()[:300]
+    if tpl:     # ссылку на квартиру задал человек: https://сайт/flat/{поле}
+        if not re.match(r'https?://', tpl) or not re.search(r'\{[^{}]+\}', tpl):
+            raise FeedError('Шаблон ссылки: нужен адрес с полем в фигурных скобках, например https://сайт.ru/flat/{id}')
+        spec['url_template'], spec['url_confirmed'] = tpl, True
     if options.get('group'):
         spec['filter'] = {'field': options['group']['field'], 'value': str(options['group']['value'])}
     base = slug = slugify(spec['name'])

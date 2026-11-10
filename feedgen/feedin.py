@@ -16,7 +16,10 @@ except ImportError:
 
 KEYS = ('id', 'url', 'price', 'oldprice', 'area', 'rooms', 'floor', 'floors_total', 'building', 'section',
         'number', 'plan', 'finishing', 'due', 'type', 'complex')
-FORMATS = {'yrl': 'YRL (Яндекс)', 'cian': 'Циан', 'avito': 'Авито', 'yml': 'YML', 'csv': 'CSV/Excel'}
+FORMATS = {'yrl': 'YRL (Яндекс)', 'cian': 'Циан', 'avito': 'Авито', 'yml': 'YML', 'csv': 'CSV/Excel',
+           'xml': 'XML из CRM'}
+# форматы, где поля уже приведены к нашим; у выгрузок CRM поля свои — их сопоставляет engine
+KNOWN = {'yrl', 'cian', 'avito', 'yml', 'csv'}
 
 
 def looks_like_feed(data):
@@ -166,6 +169,60 @@ def table(data):
     return [clean({k: (r.get(c) or '').strip() for k, c in names.items()}) for r in rows]
 
 
+# ─── Любой другой XML: выгрузки CRM (MacroCRM, Profitbase, 1С…) ──────────────
+
+PRICE_TAG = re.compile(r'price|cost|цена|стоим', re.I)
+AREA_TAG = re.compile(r'area|square|площ', re.I)
+
+
+def leaves(el, prefix=''):
+    """Простые поля элемента: тег -> текст. Повторы (фото) — первое значение; вложенные — через точку."""
+    out = {}
+    for k, v in el.attrib.items():
+        out.setdefault(prefix + '@' + k, v)
+    for c in el:
+        if not isinstance(c.tag, str):
+            continue
+        if len(c):
+            for k, v in leaves(c, prefix + c.tag + '.').items():
+                out.setdefault(k, v)
+        elif (c.text or '').strip():
+            out.setdefault(prefix + c.tag, c.text.strip())
+    return out
+
+
+def generic(root):
+    """Ищем повторяющийся элемент с ценой и площадью — это лот. К нему добавляем простые поля
+    элементов, в которые он вложен (корпус, секция, ЖК)."""
+    parent = {c: p for p in root.iter() for c in p}
+    counts = {}
+    for el in root.iter():
+        if isinstance(el.tag, str) and len(el) >= 4:
+            counts[el.tag] = counts.get(el.tag, 0) + 1
+    best = None
+    for tag, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        if n < 3:
+            break
+        sample = next(root.iter(tag))
+        kids = [c.tag for c in sample if isinstance(c.tag, str)]
+        if any(PRICE_TAG.search(k) for k in kids) and any(AREA_TAG.search(k) for k in kids):
+            best = tag
+            break
+    if not best:
+        return []
+    out = []
+    for el in root.iter(best):
+        rec = leaves(el)
+        up, level = parent.get(el), 0
+        while up is not None and level < 4:
+            for c in up:
+                if isinstance(c.tag, str) and not len(c) and (c.text or '').strip():
+                    rec.setdefault(f'{up.tag}.{c.tag}', c.text.strip())
+            up, level = parent.get(up), level + 1
+        out.append(rec)
+    return out
+
+
 def parse(data):
     """(формат, записи) или None, если это не фид."""
     if looks_like_feed(data):
@@ -179,7 +236,8 @@ def parse(data):
             return 'avito', avito(root)
         if tag == 'feed' and root.find('object') is not None:
             return 'cian', cian(root)
-        return None
+        recs = generic(root)
+        return ('xml', recs) if recs else None
     head = data[:2000].decode('utf-8-sig', 'ignore')
     if '\n' in head and re.search(r'(цена|price).*(площад|area)|(площад|area).*(цена|price)', head.split('\n')[0], re.I):
         return 'csv', table(data)

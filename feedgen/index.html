@@ -102,6 +102,11 @@ details.project .card.feed{margin:0 0 12px;background:var(--bg)}
       <label for="group">На сайте несколько ЖК. Какой берём?</label>
       <select id="group" style="width:100%"></select>
     </div>
+    <div id="urlBox" hidden>
+      <label for="urlTpl">Ссылка на страницу квартиры</label>
+      <input id="urlTpl" style="width:100%" placeholder="https://сайт.ru/flat/{id}">
+      <p class="muted" style="font-size:13px;margin:6px 0 0">В источнике нет ссылок на квартиры. Впиши адрес карточки квартиры на сайте, а изменяемую часть — полем в фигурных скобках. Поля: <span id="urlFields"></span></p>
+    </div>
     <div class="scroll"><table id="sample"></table></div>
     <p class="muted" style="margin-top:12px">Проверь пару ссылок из таблицы, прежде чем собирать.</p>
     <h2>Площадки</h2>
@@ -215,6 +220,9 @@ function showPreview(r) {
   $('warnings').replaceChildren(...r.warnings.map(w => {
     const d = document.createElement('div'); d.className = 'note'; d.textContent = w; return d;
   }));
+  $('urlBox').hidden = !!r.url_confirmed; $('urlTpl').value = '';
+  $('urlFields').replaceChildren(...(r.fields || []).map((f, i) => { const c = el('code', {textContent: '{' + f + '}', style: 'cursor:pointer'});
+    c.onclick = () => { $('urlTpl').value += '{' + f + '}'; $('urlTpl').focus(); }; return i ? [' ', c] : [c]; }).flat());
   $('groupBox').hidden = !groups;
   $('group').replaceChildren();
   if (groups) {
@@ -443,7 +451,7 @@ $('make').addEventListener('click', async () => {
     const value = groups && $('group').value;
     if (!$('project').value || $('project').value === '+') throw new Error('Выбери или создай проект вверху');
     const {job} = await api('api/create', {draft, project: $('project').value, name: $('name').value, group: value ? {field: groups.field, value} : null,
-      outputs: outputs(), csv: $('csv').checked, kinds: chosenKinds().length ? chosenKinds() : ['flat', 'apartment'], params: params(), ids: collectIds()});
+      url_template: $('urlBox').hidden ? '' : $('urlTpl').value.trim(), outputs: outputs(), csv: $('csv').checked, kinds: chosenKinds().length ? chosenKinds() : ['flat', 'apartment'], params: params(), ids: collectIds()});
     await wait(job);
     busy('');
     $('preview').hidden = true;
