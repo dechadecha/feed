@@ -745,6 +745,24 @@ def due_value(v):
     return s[:40]
 
 
+def finishing_value(v):
+    """Коды отделки с сайтов и из CRM -> «Без отделки», «Предчистовая», «Чистовая», «С мебелью»."""
+    if v is True:
+        return 'С отделкой'
+    if v is False:
+        return 'Без отделки'
+    t = re.sub(r'[\s_\-]+', '', str(v or '')).lower()
+    if not t or t in ('none', 'null', 'нет данных'):
+        return None
+    for rx, name in ((r'without|^no(finish|ne)?$|безотдел|^нет$|черн|^false$|^0$|shell', 'Без отделки'),
+                     (r'white|вайт|предчист|prefinish|predchist|semi', 'Предчистовая'),
+                     (r'furni|мебел|turnkey|подключ|design|дизайн', 'С отделкой и мебелью'),
+                     (r'^fine$|finish|чистов|сотдел|ремонт|^true$|^да$|^1$|^есть$', 'Чистовая')):
+        if re.search(rx, t):
+            return name
+    return text_value(v)
+
+
 def text_value(v):
     if v in (None, '', False, True) or isinstance(v, (list, dict)):
         return None
@@ -824,7 +842,7 @@ def to_lots(spec, records):
             'section': text_value(f.get(m['section'])) if m.get('section') else None,
             'building': text_value(f.get(m['building'])) if m.get('building') else None,
             'number': text_value(f.get(m['number'])) if m.get('number') else None,
-            'finishing': text_value(f.get(m['finishing'])) if m.get('finishing') else None,
+            'finishing': finishing_value(f.get(m['finishing'])) if m.get('finishing') else None,
             'due': due_value(f.get(m['due'])) if m.get('due') else None,
             'plan': urllib.parse.urljoin(site, plan) if plan else None,
             'type': text_value(f.get('type')),       # «Пентхаус», «Дуплекс» — для подписи креатива
