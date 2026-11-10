@@ -93,7 +93,7 @@ code{font-size:13px;word-break:break-all;background:var(--surface-2);padding:2px
     <button class="icon-btn" id="collapse" aria-label="Свернуть меню"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button></div>
   <nav id="nav" aria-label="Сервисы">
     <div class="fold" id="feedFold"><a class="item" href="#feedgen/feeds" id="feedParent" title="Генератор фидов"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M4 12h16M4 18h12"/><circle cx="19" cy="6" r="1.6" fill="currentColor"/></svg><span>Генератор фидов</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></a>
-      <div class="sub"><a class="item" href="#feedgen/feeds"><span>Мои фиды</span></a><a class="item" href="#feedgen/create" id="navCreate"><span>Создать фид</span></a><a class="item" href="#feedgen/enrich" id="navEnrich"><span>Обогащение</span></a></div></div>
+      <div class="sub"><a class="item" href="#feedgen/feeds"><span>Мои фиды</span></a><a class="item" href="#feedgen/create" id="navCreate"><span>Создать фид</span></a><a class="item" href="#feedgen/enrich" id="navEnrich" hidden><span>Обогащение</span></a></div></div>
     <a class="item" href="#map" title="Карта проектов"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg><span>Карта проектов</span></a>
     <div class="group">Другие сервисы</div>
     <a class="item" id="analysisLink" href="#" target="_blank" rel="noopener" title="Конкурентный анализ" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5-5"/></svg><span>Конкурентный анализ</span><svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
@@ -153,7 +153,7 @@ function page(html){main.querySelectorAll(':scope>iframe').forEach(x=>x.hidden=t
 function feedFrame(view){const key='feedgen-'+view,had=!!frames[key];frame(key,'/feedgen/?view='+view);
  if(had&&view==='feeds')try{frames[key].contentWindow.location.reload()}catch(e){}}
 const routes={
- 'feedgen/feeds':()=>feedFrame('feeds'),'feedgen/create':()=>feedFrame('create'),'feedgen/enrich':()=>frame('feedgen-enrich','/feedgen/enrich'),feedgen:()=>location.replace('#feedgen/feeds'),
+ 'feedgen/feeds':()=>feedFrame('feeds'),'feedgen/create':()=>feedFrame('create'),'feedgen/enrich':()=>location.replace('#feedgen/feeds'),feedgen:()=>location.replace('#feedgen/feeds'),
  map:()=>frame('map','/map/'),
  'admin/settings':settings,'admin/log':journal,profile:profile,'admin/users':users,'admin/feeds':feedsAdmin};
 function route(){const k=location.hash.slice(1)||'feedgen/feeds',fn=routes[k]||routes['feedgen/feeds'];
@@ -310,7 +310,7 @@ async function feedsAdmin(){
  load()}
 
 (async()=>{try{me=await api('/api/me')}catch(e){return}drawMe();
- $('navCreate').hidden=$('navEnrich').hidden=me.role==='viewer';
+  $('navCreate').hidden=me.role==='viewer'; // «Обогащение» скрыто, пока дорабатываем
  if(me.role==='pending'){$('nav').hidden=true;
   page(`<h1>Почти готово</h1><p class="muted">Ты зарегистрирован как ${esc(me.email)}. Админ откроет доступ к сервисам, после этого обнови страницу.</p><div class="card"><p style="margin:0">Пока можно заполнить <a href="#profile">профиль</a>: имя и фото увидят коллеги.</p></div>`);
   addEventListener('hashchange',()=>location.hash==='#profile'?profile():null);if(location.hash==='#profile')profile();return}
