@@ -51,6 +51,7 @@ input.bad:focus{box-shadow:0 0 0 3px var(--err-soft)}
   <form class="card" id="register" hidden novalidate>
     <h1>Регистрация</h1><p class="muted">После регистрации админ откроет доступ к нужным сервисам.</p>
     <div style="display:flex;gap:10px"><div style="flex:1"><label for="rn">Имя</label><input id="rn" autocomplete="given-name" maxlength="40" required aria-describedby="rn-h"><div class="hint" id="rn-h"></div></div><div style="flex:1"><label for="rs">Фамилия</label><input id="rs" autocomplete="family-name" maxlength="40" required aria-describedby="rs-h"><div class="hint" id="rs-h"></div></div></div>
+    <div style="position:absolute;left:-9999px" aria-hidden="true"><label for="rw">Сайт</label><input id="rw" name="website" tabindex="-1" autocomplete="off"></div>
     <label for="remail">Рабочая почта</label><input id="remail" type="email" autocomplete="username" required aria-describedby="remail-h"><div class="hint" id="remail-h"></div>
     <label for="rp">Пароль</label><input id="rp" type="password" autocomplete="new-password" maxlength="128" required aria-describedby="rp-h"><ul class="rules" id="rp-h" hidden><li data-r="len">Не короче 8 символов</li><li data-r="low">Маленькая буква</li><li data-r="up">Большая буква</li><li data-r="dig">Цифра</li></ul>
     <button class="btn">Зарегистрироваться</button>
@@ -65,7 +66,7 @@ input.bad:focus{box-shadow:0 0 0 3px var(--err-soft)}
     <div class="note" id="fmsg" role="status" hidden></div>
   </form>
 </main>
-<script>
+<script>window.smShown=Date.now();
 const $=id=>document.getElementById(id);
 const next=new URLSearchParams(location.search).get('next');
 const safeNext=next&&/^\/[^/\\]/.test(next)?next:'/app/';
@@ -96,7 +97,7 @@ $('login').onsubmit=async e=>{e.preventDefault();$('err').hidden=true;if(!valid(
  catch(x){$('err').textContent=x.message;$('err').hidden=false;b.disabled=false;if(!$('codeBox').hidden){$('code').value='';$('code').focus()}}};
 if(location.pathname==='/register'){$('login').hidden=true;$('register').hidden=false;document.title='Регистрация · Feed Platform'}
 $('register').onsubmit=async e=>{e.preventDefault();$('rerr').hidden=true;if(!valid(fReg)){if(checks.pass(rp.value)){rules.hidden=false;drawRules()}return}const b=e.submitter;b.disabled=true;
- try{await post('/api/register',{name:$('rn').value.trim(),surname:$('rs').value.trim(),email:$('remail').value.trim(),password:$('rp').value});location.href='/app/'}
+ try{await post('/api/register',{name:$('rn').value.trim(),surname:$('rs').value.trim(),email:$('remail').value.trim(),password:$('rp').value,website:$('rw').value,t:Date.now()-window.smShown});location.href='/app/'}
  catch(x){$('rerr').textContent=x.message;$('rerr').hidden=false;b.disabled=false}};
 $('toForgot').onclick=()=>{$('login').hidden=true;$('forgot').hidden=false;$('femail').value=$('email').value;$('femail').focus()};
 $('toLogin').onclick=()=>{$('forgot').hidden=true;$('login').hidden=false};

@@ -112,6 +112,12 @@ def bad_name(name, required=False):
     return '' if len(name) <= 40 and NAME.match(name) else 'Имя и фамилия: только русские или английские буквы'
 
 
+def gibberish(name):
+    """Боты подставляют случайные буквы: «KrOkVaXsEbMCfufEVj». У имён заглавная только первая (и после дефиса)."""
+    inner = sum(1 for w in re.split(r'[\s\-]+', name) for ch in w[1:] if ch.isupper())
+    return inner >= 3 or bool(re.search(r'[бвгджзклмнпрстфхцчшщbcdfghjklmnpqrstvwxz]{7,}', name, re.I))
+
+
 def clean_email(value):
     email = value.strip().lower() if isinstance(value, str) else ''
     return email if EMAIL.match(email) and '..' not in email else ''
@@ -541,6 +547,17 @@ class Handler(BaseHTTPRequestHandler):
             if not email:
                 return self.send(400, {'error': 'Проверь почту: нужен адрес вида имя@домен.ru'})
             name, surname = (str(body.get(k) or '').strip() for k in ('name', 'surname'))
+            # ловушки для ботов: скрытое поле, которое человек не видит, и форма, отправленная быстрее 3 секунд
+            try:
+                fast = float(body.get('t') or 0) < 3000
+            except (TypeError, ValueError):
+                fast = True
+            if body.get('website') or fast:
+                self.event(con, 'security', 'Регистрация бота отклонена', email=email, detail=f'{name} {surname}'[:200])
+                return self.send(200, {'ok': True})       # боту незачем знать, что его раскусили
+            if gibberish(name) or gibberish(surname):
+                self.event(con, 'security', 'Регистрация отклонена: имя из случайных букв', email=email, detail=f'{name} {surname}'[:200])
+                return self.send(400, {'error': 'Напиши настоящие имя и фамилию'})
             err = bad_name(name, True) or bad_name(surname, True) or weak(body.get('password'))
             if err:
                 return self.send(400, {'error': err})

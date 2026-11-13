@@ -68,7 +68,7 @@ def local(admin_email, admin_pw):
     for payload in ["' OR '1'='1", "admin@test.localhost'--", "x@x.ru'; DROP TABLE users;--", '" OR ""="']:
         code, _, _ = req('/api/login', {'email': payload, 'password': payload})
         check(f'вход с инъекцией {payload[:20]!r} не пускает', code in (400, 401, 429), code)
-        code, _, _ = req('/api/register', {'email': payload, 'password': 'Aa123456', 'name': payload, 'surname': 'X'})
+        code, _, _ = req('/api/register', {'t': 5000, 'email': payload, 'password': 'Aa123456', 'name': payload, 'surname': 'X'})
         check(f'регистрация с инъекцией {payload[:20]!r} отклонена', code in (400, 429), code)
     admin = session(admin_email, admin_pw)
     check('админ входит', admin is not None)
@@ -78,7 +78,7 @@ def local(admin_email, admin_pw):
     # 2. регистрация: нельзя назначить себе роль, ждёт подтверждения
     jar = CookieJar()
     email = f'self{tag}@test.localhost'
-    code, _, hdr = req('/api/register', {'email': email, 'password': 'Aa123456', 'name': 'Иван', 'surname': 'Тест',
+    code, _, hdr = req('/api/register', {'t': 5000, 'email': email, 'password': 'Aa123456', 'name': 'Иван', 'surname': 'Тест',
                                          'role': 'admin'}, jar=jar)
     check('регистрация проходит', code == 200, code)
     cookie = hdr.get('Set-Cookie') or ''
@@ -112,7 +112,7 @@ def local(admin_email, admin_pw):
 
     # 5. пароли
     for pw in ('short1A', 'alllower1', 'ALLUPPER1', 'NoDigitsHere'):
-        code, _, _ = req('/api/register', {'email': f'p{tag}{pw}@t.ru', 'password': pw, 'name': 'Иван', 'surname': 'Тест'})
+        code, _, _ = req('/api/register', {'t': 5000, 'email': f'p{tag}{pw}@t.ru', 'password': pw, 'name': 'Иван', 'surname': 'Тест'})
         check(f'слабый пароль {pw!r} отклонён', code in (400, 429), code)
 
     # 6. обход путей, формат запроса
