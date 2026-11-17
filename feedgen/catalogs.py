@@ -1,0 +1,257 @@
+"""Дополнительное обнаружение каталогов. Код чужих страниц не исполняется."""
+import html as html_lib
+import json
+import re
+from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
+
+
+class CatalogError(ValueError):
+    pass
+
+
+def decoded(text):
+    # Только escape-последовательности путей, не выполнение JS/Nuxt payload.
+    return text.replace(r'\u002F', '/').replace(r'\u002f', '/').replace(r'\/', '/')
+
+
+def unescape(text):
+    # html.unescape превращает &section= в §ion= даже без точки с запятой.
+    return re.sub(r'&(?:#\d+|#x[\da-fA-F]+|\w+);', lambda m: html_lib.unescape(m[0]), text)
+
+
+def project_name(html):
+    """Название ЖК из разметки проекта и заголовков, без зависимости от LLM."""
+    def clean(value):
+        if not isinstance(value, str):
+            return ''
+        value = re.sub(r'\s+', ' ', unescape(re.sub(r'<[^>]+>', ' ', value))).strip()
+        value = re.sub(r'^(?:ЖК|жилой комплекс)\s+', '', value, flags=re.I).strip(' «»"')
+        return value if 2 <= len(value) <= 80 else ''
+
+    names = set()
+    def visit(obj):
+        if isinstance(obj, list):
+            for item in obj:
+                visit(item)
+        elif isinstance(obj, dict):
+            types = obj.get('@type', [])
+            types = [types] if isinstance(types, str) else types
+            if isinstance(types, list) and 'ApartmentComplex' in types:
+                name = clean(obj.get('name'))
+                if name:
+                    names.add(name)
+            for value in obj.values():
+                if isinstance(value, (dict, list)):
+                    visit(value)
+    for content in re.findall(r'<script\b[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html, re.I | re.S):
+        try:
+            visit(json.loads(content))
+        except ValueError:
+            continue
+    if len(names) == 1:
+        return names.pop()
+    if len(names) > 1:
+        return ''  # Страница нескольких комплексов: нельзя выбрать произвольный.
+    for tag in ('h1', 'title'):
+        for content in re.findall(fr'<{tag}\b[^>]*>(.*?)</{tag}>', html, re.I | re.S):
+            text = re.sub(r'\s+', ' ', unescape(re.sub(r'<[^>]+>', ' ', content))).strip()
+            match = re.search(r'(?:ЖК|жилой комплекс|квартал)\s+[«"]?([^«»"|,.:;—–<]{2,80})', text, re.I)
+            if match:
+                return clean(re.split(r'\s+(?:по параметрам|от застройщика|официальный сайт)\b', match[1], flags=re.I)[0])
+            # «Подбор квартир в Дом … по параметрам». Не принимаем за ЖК
+            # произвольную географию из «Купить квартиру в Москве».
+            match = re.search(r'(?:подбор|выбор|продажа|купить)\s+квартир\w*\s+в\s+'
+                              r'(Дом\s+.+?)(?:\s+по параметрам|\s+от застройщика|\s*[|—–]|$)', text, re.I)
+            if match:
+                return clean(match[1])
+    return ''
+
+
+def same_origin(a, b):
+    x, y = urlsplit(a), urlsplit(b)
+    return (x.scheme, x.netloc.lower()) == (y.scheme, y.netloc.lower())
+
+
+def idalite_source(page_url, html):
+    """Профиль платформы Idalite: проект берём из данных страницы, не из домена."""
+    if urlsplit(page_url).path.rstrip('/') != '/flats':
+        return None
+    scripts = re.findall(r'<script\b[^>]*src=["\']([^"\']+)', html, re.I)
+    if not any(urlsplit(u).hostname == 'cdn.idalite.ru' for u in scripts):
+        return None
+    projects = set(re.findall(r'catalog/([0-9a-f-]{36})/residential/', decoded(html)))
+    if len(projects) != 1:
+        raise CatalogError('Не удалось однозначно определить проект каталога Idalite')
+    if urlsplit(page_url).query:
+        raise CatalogError('Для Idalite укажи страницу /flats без фильтров')
+    project = projects.pop()
+    return {'kind': 'api', 'schema': 'idalite', 'path': '', 'project_id': project,
+            'page_url': page_url, 'page_size': 100,
+            'url': urljoin(page_url, '/api/realty-filter/residential/real-estates') + '?' + urlencode(
+                {'project_id': project, 'status': 'free', 'limit': 100, 'offset': 0})}
+
+
+def endpoint_urls(page_url, documents):
+    """Явные JSON/API-адреса и JSON_FOLDER + имя файла из скрипта."""
+    urls, folders, files = [], [], []
+    for document in documents:
+        text = decoded(document)
+        folders += re.findall(r'\bJSON_FOLDER["\']?\s*:\s*["\']([^"\']+)["\']', text)
+        for value in re.findall(r'["\'`]((?:/|https?://)[^"\'`\s<>]{1,300})["\'`]', text):
+            value = unescape(value)
+            if value.startswith('/') and re.fullmatch(r'/[\w.-]+\.json', value):
+                files.append(value)
+            path = urlsplit(value).path
+            if not (value.startswith(('/', 'https://', 'http://')) and
+                    (path.endswith('.json') or '/api/' in path)):
+                continue
+            if re.search(r'manifest|package|tsconfig|map\.json|/locales/|/(?:feedback|recaptcha|login|logout|auth)(?:/|$)', path, re.I):
+                continue
+            url = urljoin(page_url, value)
+            if same_origin(page_url, url):
+                urls.append(url)
+    joined = [urljoin(page_url, folder.rstrip('/') + name)
+              for folder in dict.fromkeys(folders) for name in dict.fromkeys(files)
+              if same_origin(page_url, urljoin(page_url, folder))]
+    return list(dict.fromkeys(joined + urls))[:40]
+
+
+def script_urls(page_url, html):
+    urls = [urljoin(page_url, unescape(x)) for x in
+            re.findall(r'<script\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']', html, re.I)]
+    return list(dict.fromkeys(u for u in urls if same_origin(page_url, u)))[:16]
+
+
+def collection(value):
+    if isinstance(value, dict) and all(isinstance(v, dict) for v in value.values()):
+        # Ключ словаря часто является единственным стабильным ID.
+        return [dict(v, **({'_catalog_key': k} if '_catalog_key' not in v else {}))
+                for k, v in value.items()]
+    if isinstance(value, list) and all(isinstance(v, dict) for v in value):
+        return value
+    raise CatalogError('Каталог изменил формат списка лотов')
+
+
+def is_hydra(records):
+    required = {'b', 's', 'f', 'n', 'rc', 'sq', 'st', 'tc'}
+    return bool(records) and all(required <= r.keys() for r in records[:30])
+
+
+def hydra_template(page_url, html, records):
+    """Подтверждаем маршрут карточки по существующим ссылкам, не по имени сайта."""
+    text = unescape(decoded(html))
+    links = re.findall(r'(?:https?://[^\s"<>\\]+|/[\w/-]+)\?[^\s"<>\\]+', text)
+    fields = {'building': 'b', 'section': 's', 'floor': 'f', 'flat': 'n'}
+    signatures = {tuple(str(r.get(f)) for f in fields.values()) for r in records}
+    for link in links:
+        url = urljoin(page_url, link)
+        if not same_origin(page_url, url):
+            continue
+        p = urlsplit(url)
+        query = dict(parse_qsl(p.query))
+        if set(query) != set(fields):
+            continue
+        if tuple(query[k] for k in fields) in signatures:
+            return urlunsplit((p.scheme, p.netloc, p.path, '', '')) + '?' + '&'.join(
+                k + '={' + v + '}' for k, v in fields.items())
+    # SSR иногда не содержит карточек. Подтверждаем маршрут по коду конструктора
+    # ссылки в bundle, не исполняя JS и не подставляя заранее известный /plans.
+    for match in re.finditer(r'new URLSearchParams\(\{building:\w+,section:\w+,floor:\w+,flat:\w+\}\)', text):
+        following = text[match.end():match.end() + 180]
+        route = re.search(r'["\'](/[\w/-]+)\?["\']', following)
+        if route:
+            return urljoin(page_url, route[1]) + '?' + '&'.join(k + '={' + v + '}' for k, v in fields.items())
+    return None
+
+
+def normalize(records, source):
+    if source.get('schema') == 'idalite':
+        out = []
+        for r in records:
+            if r.get('project_id') != source['project_id'] or r.get('status') != 'free':
+                raise CatalogError('Каталог Idalite вернул чужой проект или недоступные лоты')
+            if not r.get('id') or not r.get('slug') or r.get('total_area') is None:
+                raise CatalogError('Изменилась структура каталога Idalite')
+            plan = r.get('plan') or r.get('layout_plan')
+            if plan and not plan.startswith(('https://', 'http://')):
+                plan = 'https://cdn.idalite.ru/i/insecure/q:85/rs:fit:1200:1200/plain/s3://idalite-media/' + plan.lstrip('/') + '@jpg'
+            from urllib.parse import quote
+            out.append(dict(r, area=r['total_area'], oldprice=r.get('old_price'),
+                            floor=r.get('floor_number'), floors_total=r.get('total_floors'),
+                            building=r.get('building_number'), section=r.get('section_number'),
+                            complex=r.get('project_name'), due=r.get('completion_title'),
+                            finishing={'pre_fine': 'Предчистовая', 'fine': 'Чистовая',
+                                       'without': 'Без отделки'}.get(r.get('finishing_type')),
+                            plan=plan, url=urljoin(source['page_url'], '/flats/' + quote(r['slug'], safe=''))))
+        if len({r['id'] for r in out}) != len(out):
+            raise CatalogError('Каталог Idalite повторяет квартиры на разных страницах')
+        return out
+    if source.get('schema') != 'hydra':
+        return records
+    if records and not is_hydra(records):
+        raise CatalogError('Изменилась структура каталога Hydra')
+    out = []
+    for r in records:
+        if str(r.get('st')) != '1':
+            continue
+        price = next((r[k] for k in ('tcd', 'ptc', 'tc') if r.get(k) is not None), None)
+        row = dict(r)
+        row.update(id=r.get('id') or r.get('_catalog_key'), price=price, oldprice=r.get('tc'),
+                   area=r.get('sq'), rooms=r.get('rc'), floor=r.get('f'),
+                   section=r.get('s'), building=r.get('b'), number=r.get('tr_n') or r.get('n'))
+        template = source.get('lot_template')
+        if template:
+            from urllib.parse import quote
+            row['url'] = re.sub(r'\{(\w+)\}', lambda m: quote(str(r[m[1]]), safe=''), template)
+        out.append(row)
+    return out
+
+
+def next_page(payload, current_url, received, page_size, state=None):
+    """Распространенные next/links, pagination/meta, total + limit/offset."""
+    state = {} if state is None else state
+    if not isinstance(payload, dict):
+        payload = {}
+    containers = [payload]
+    for key in ('pagination', 'meta'):
+        if isinstance(payload.get(key), dict):
+            containers.insert(0, payload[key])
+    if isinstance(payload.get('data'), dict):
+        for key in ('pagination', 'meta'):
+            if isinstance(payload['data'].get(key), dict):
+                containers.insert(0, payload['data'][key])
+    total = next((c[k] for c in containers for k in ('total', 'total_count', 'count')
+                  if isinstance(c.get(k), int) and not isinstance(c[k], bool)), None)
+    if total is not None:
+        state['total'] = total
+    total = state.get('total')
+    for c in containers:
+        links = c.get('links')
+        nxt = c.get('next') or c.get('next_page_url') or (links.get('next') if isinstance(links, dict) else None)
+        if isinstance(nxt, str) and nxt:
+            return urljoin(current_url, nxt), total
+    parts = urlsplit(current_url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    pages = next((c[k] for c in containers for k in ('pages', 'total_pages', 'last_page', 'pageCount')
+                  if isinstance(c.get(k), int)), None)
+    if pages is not None:
+        state['pages'] = pages
+    pages = state.get('pages')
+    current = next((c[k] for c in containers for k in ('current_page', 'page', 'currentPage')
+                    if isinstance(c.get(k), int)), None)
+    if pages is not None:
+        current = current if current is not None else int(query.get('page', '1'))
+        if current < pages:
+            query['page'] = str(current + 1)
+            return urlunsplit(parts._replace(query=urlencode(query))), total
+        return None, total
+    if total is not None and received < total and page_size:
+        if 'offset' in query:
+            query['offset'] = str(int(query['offset']) + page_size)
+        elif 'page' in query or current is not None:
+            query['page'] = str((current if current is not None else int(query['page'])) + 1)
+        else:
+            # total без контракта пагинации недостаточно, чтобы угадывать URL.
+            raise CatalogError('Каталог отдал только часть лотов без ссылки на следующую страницу')
+        return urlunsplit(parts._replace(query=urlencode(query))), total
+    return None, total

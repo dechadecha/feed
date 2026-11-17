@@ -34,6 +34,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import directories
 import feedin
 import formats
+import catalogs
+import profitbase
 
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
@@ -109,7 +111,7 @@ _prefer = {}           # хост -> маршрут, который сработ
 DIRECT_TIMEOUT = 15
 
 
-def fetch(url, limit=MAX_PAGE, timeout=40, tries=3, accept='*/*', body=None, headers=None):
+def fetch(url, limit=MAX_PAGE, timeout=40, tries=3, accept='*/*', body=None, headers=None, response_headers=None):
     check_url(url)
     req = urllib.request.Request(url, data=body, headers={'User-Agent': UA, 'Accept': accept, **(headers or {})})
     host = urllib.parse.urlsplit(url).hostname
@@ -125,6 +127,8 @@ def fetch(url, limit=MAX_PAGE, timeout=40, tries=3, accept='*/*', body=None, hea
                     if len(data) > limit:
                         raise FeedError(f'Слишком большой ответ: {url}')
                     _prefer[host] = i
+                    if response_headers is not None:
+                        response_headers.update({k.lower(): v for k, v in r.headers.items()})
                     return data, r.headers.get('Content-Type', ''), r.geturl()
             except urllib.error.HTTPError as e:
                 if e.code not in (403, 429, 439, 451) or n == 1:
@@ -213,6 +217,8 @@ def lists_in(obj, path='', depth=0):
         for i, x in enumerate(obj[:50]):
             yield from lists_in(x, f'{path}[{i}]', depth + 1)
     elif isinstance(obj, dict):
+        if len(obj) >= 3 and all(isinstance(v, dict) for v in obj.values()):
+            yield path, catalogs.collection(obj)
         for k, v in obj.items():
             yield from lists_in(v, f'{path}.{k}' if path else k, depth + 1)
 
@@ -251,6 +257,13 @@ def html_text(html):
 
 def html_candidates(html):
     found = []
+    for content in re.findall(r'<script\b[^>]*type=["\']application/(?:ld\+)?json["\'][^>]*>(.*?)</script>', html, re.S | re.I):
+        try:
+            for _, recs in lists_in(json.loads(content)):
+                if score(recs):
+                    found.append(recs)
+        except ValueError:
+            pass
     for arr in json_arrays(html_text(html)):
         for _, recs in lists_in(arr):
             s = score(recs)
@@ -290,36 +303,92 @@ def dig(obj, path):
     return obj
 
 
-def load_api(source):
-    """Забираем все страницы API. Форматы: {next}, {pagination:{pages}}."""
-    url = source['url']
-    host = urllib.parse.urlsplit(url).netloc
-    data, _, _ = fetch(url, accept='application/json')
-    first = json.loads(text_of(data))
-    records = list(dig(first, source['path']))
-    if isinstance(first, dict):
-        nxt, page = first.get('next'), first.get('pagination') or {}
-        while isinstance(nxt, str) and nxt and len(records) < MAX_LOTS:
-            parts = urllib.parse.urlsplit(nxt)
-            if parts.netloc != host:
-                break
-            nxt = urllib.parse.urlunsplit(('https' if url.startswith('https') else parts.scheme,
-                                           *parts[1:]))
+def load_api(source, first=None):
+    """Читаем массивы и словари, не выдаём оборванную пагинацию за полный каталог."""
+    url, records, visited, signatures = source['url'], [], set(), set()
+    pagination = {}
+    try:
+        for _ in range(100):
+            if url in visited:
+                raise catalogs.CatalogError('Каталог зациклил ссылки на страницы')
+            visited.add(url)
+            response_headers = {}
+            payload = first if first is not None else json.loads(text_of(fetch(url, accept='application/json', response_headers=response_headers)[0]))
+            first = None
+            part = catalogs.collection(dig(payload, source['path']))
+            signature = hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()
+            if signature in signatures:
+                raise catalogs.CatalogError('Каталог повторяет одну страницу вместо следующих')
+            signatures.add(signature)
+            records.extend(part)
+            page_meta = payload
+            if isinstance(payload, list) and response_headers.get('x-total-count', '').isdigit():
+                page_meta = {'total': int(response_headers['x-total-count'])}
+            nxt, total = catalogs.next_page(page_meta, url, len(records), len(part), pagination)
+            if not nxt and source.get('page_size') and len(part) == source['page_size'] and total is None:
+                parts = urllib.parse.urlsplit(url)
+                query = dict(urllib.parse.parse_qsl(parts.query))
+                query['offset'] = str(int(query.get('offset', 0)) + len(part))
+                nxt = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+            if not nxt:
+                if total is not None and len(records) < total:
+                    raise catalogs.CatalogError(f'Каталог отдал {len(records)} из {total} лотов')
+                if len(records) > MAX_LOTS:
+                    raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+                return catalogs.normalize(records, source)
+            if not part or len(records) >= MAX_LOTS:
+                raise catalogs.CatalogError('Каталог не загружен целиком: пустая страница или лимит лотов')
+            # Разрешаем только тот же хост; check_url дополнительно проверяет каждый запрос.
+            if urllib.parse.urlsplit(nxt).netloc != urllib.parse.urlsplit(source['url']).netloc:
+                raise catalogs.CatalogError('Следующая страница каталога ведет на другой хост')
+            if url.startswith('https:') and nxt.startswith('http:'):
+                nxt = 'https:' + nxt[5:]
+            url = nxt
             time.sleep(PAUSE)
-            data, _, _ = fetch(nxt, accept='application/json')
-            cur = json.loads(text_of(data))
-            records += dig(cur, source['path'])
-            nxt = cur.get('next')
-        pages = page.get('pages') if isinstance(page, dict) else None
-        if isinstance(pages, int) and pages > 1:
-            for n in range(2, min(pages, 100) + 1):
-                sep = '&' if '?' in url else '?'
-                time.sleep(PAUSE)
-                data, _, _ = fetch(f'{url}{sep}page={n}', accept='application/json')
-                records += dig(json.loads(text_of(data)), source['path'])
-                if len(records) >= MAX_LOTS:
-                    break
-    return records[:MAX_LOTS]
+        raise catalogs.CatalogError('Каталог превышает лимит 100 страниц')
+    except (catalogs.CatalogError, KeyError, TypeError, ValueError) as exc:
+        raise FeedError(f'Не удалось прочитать полный каталог: {exc}') from exc
+
+
+def load_profitbase(source):
+    try:
+        return profitbase.load(source, fetch, MAX_LOTS, PAUSE)
+    except (catalogs.CatalogError, KeyError, TypeError, ValueError) as exc:
+        raise FeedError(f'Не удалось прочитать каталог Profitbase: {exc}') from exc
+
+
+def profitbase_source(page_url, documents):
+    try:
+        return profitbase.discover(page_url, documents)
+    except catalogs.CatalogError as exc:
+        raise FeedError(str(exc)) from exc
+
+
+def catalog_documents(page_url, html):
+    documents, size, started = [html], 0, time.monotonic()
+    for url in catalogs.script_urls(page_url, html):
+        if size >= 16 * 1024 * 1024 or time.monotonic() - started > 40:
+            break
+        try:
+            body, _, _ = fetch(url, limit=4 * 1024 * 1024, tries=1, timeout=8)
+        except (OSError, FeedError, http_errors()):
+            continue
+        size += len(body)
+        documents.append(text_of(body))
+    return documents
+
+
+def api_source(url, payload, page_url, html):
+    path, records = records_in(payload)
+    if not records:
+        return None
+    source = {'kind': 'api', 'url': url, 'path': path}
+    if catalogs.is_hydra(records):
+        source['schema'] = 'hydra'
+        template = catalogs.hydra_template(page_url, html, records)
+        if template:
+            source['lot_template'] = template
+    return source
 
 
 # ─── Источники с особым API (GraphQL и т. п.) ───────────────────────────────
@@ -407,25 +476,71 @@ def discover(page_url):
     if len(data) > MAX_PAGE:
         raise FeedError('Страница слишком большая')
     html = text_of(data)
+    pb_source = profitbase_source(page_url, [html])
+    if pb_source:
+        records = load_profitbase(pb_source)
+        if not records:
+            raise FeedError('Каталог Profitbase не вернул квартир в продаже')
+        log(f'Каталог Profitbase: {len(records)} квартир в продаже')
+        return pb_source, records, html
+    try:
+        platform_source = catalogs.idalite_source(final, html)
+    except catalogs.CatalogError as exc:
+        raise FeedError(str(exc)) from exc
+    if platform_source:
+        records = load_api(platform_source)
+        if not records:
+            raise FeedError('Каталог Idalite не вернул квартир в продаже')
+        log(f'Каталог Idalite: {len(records)} квартир в продаже')
+        return platform_source, records, html
+    if html.lstrip().startswith(('{', '[')):
+        try:
+            payload = json.loads(html)
+            source = api_source(final, payload, page_url, '')
+        except ValueError:
+            source = None
+        if source:
+            return source, load_api(source, payload), ''
     log('страница получена, ищу квартиры в её коде')
     cands = html_candidates(html)
     best = {'kind': 'html', 'url': final}, (cands[0] if cands else [])
     log(f'в HTML: {len(best[1])} записей; проверяю API сайта')
-    for url in api_urls(final, html):
+    documents = catalog_documents(final, html)
+    pb_source = profitbase_source(page_url, documents)
+    if pb_source:
+        records = load_profitbase(pb_source)
+        if not records:
+            raise FeedError('Каталог Profitbase не вернул квартир в продаже')
+        log(f'Каталог Profitbase: {len(records)} квартир в продаже')
+        return pb_source, records, html
+    explicit_urls = catalogs.endpoint_urls(final, documents)
+    evidence = '\n'.join(documents)
+    urls = list(dict.fromkeys(explicit_urls + api_urls(final, html)))
+    incomplete = []
+    for url in urls:
         time.sleep(0.15)
         try:
             body, ctype, _ = fetch(url, tries=1, timeout=20, accept='application/json')
-            if body[:1] not in (b'{', b'['):
+            if body.lstrip()[:1] not in (b'{', b'['):
                 continue
-            path, recs = records_in(json.loads(text_of(body)))
+            payload = json.loads(text_of(body))
+            source = api_source(url, payload, final, evidence)
         except (urllib.error.HTTPError, OSError, ValueError, FeedError):
             continue
-        if recs:
-            source = {'kind': 'api', 'url': url, 'path': path}
-            recs = load_api(source)
+        if source:
+            try:
+                recs = load_api(source, payload)
+            except (FeedError, OSError, http_errors()) as exc:
+                incomplete.append(str(exc))
+                log(f'источник {urllib.parse.urlsplit(url).path} не загружен целиком: {type(exc).__name__}')
+                continue
+            if source.get('schema') == 'hydra' and not recs:
+                raise FeedError('Полный каталог не вернул ни одного лота в продаже')
             log(f'API {urllib.parse.urlsplit(url).path}: {len(recs)} записей')
-            if len(recs) > len(best[1]):
+            if len(recs) > len(best[1]) or (recs and source.get('schema') == 'hydra'):
                 best = source, recs
+    if incomplete and best[0]['kind'] == 'html':
+        raise FeedError('Найден каталог, но загрузить его целиком не удалось. ' + incomplete[0])
     if not best[1]:
         raise FeedError('Не нашла список квартир ни в коде страницы, ни в API. Частая причина: '
                         'сайт подгружает их скриптом с нестандартного адреса или это не каталог. '
@@ -445,6 +560,8 @@ def from_feed(data):
 
 def load_records(spec):
     source = spec['source']
+    if source['kind'] == 'profitbase':
+        return load_profitbase(source)
     if source['kind'] == 'adapter':
         return load_adapter(source)
     if source['kind'] == 'feed':
@@ -1150,10 +1267,7 @@ def project_name(flat, filt, index, html):
             vals = {str(r.get(k)) for r in flat if r.get(k) not in (None, '')}
             if len(vals) == 1 and next(iter(vals)) in index:
                 return index[next(iter(vals))]
-    m = re.search(r'<h1[^>]*>(.*?)</h1>', html, re.S)
-    text = re.sub(r'<[^>]+>', ' ', m.group(1)).strip() if m else ''
-    m = re.search(r'(?:ЖК|жилой комплекс|квартал)\s+[«"]?([^«»"|,.:;—–<]{2,40})', text, re.I)
-    return m.group(1).strip() if m else ''
+    return catalogs.project_name(html)
 
 
 def page_hints(url, html):
@@ -1187,7 +1301,7 @@ def analyze(url):
     title = (re.search(r'<title[^>]*>(.*?)</title>', html, re.S) or [None, ''])[1].strip()
     flat = [flatten(r) for r in records]
     log(f'нашла {len(flat)} записей, определяю поля')
-    if source['kind'] == 'feed' and source.get('format') in feedin.KNOWN:   # поля уже наши, нейросеть не нужна
+    if source.get('schema') in ('hydra', 'idalite', 'profitbase') or (source['kind'] == 'feed' and source.get('format') in feedin.KNOWN):   # поля уже наши, нейросеть не нужна
         mapping = {f: (f if any(r.get(f) not in (None, '') for r in flat) else None) for f in FIELDS}
         names = [r.get('complex') for r in flat if r.get('complex')]
         project = max(set(names), key=names.count) if names else None
@@ -1201,7 +1315,7 @@ def analyze(url):
     filt = find_filter(flat, url)
     groups = None if filt else find_groups(flat)
     log('ищу, как открывается страница квартиры')
-    template, confirmed = ((('{' + mapping['url'] + '}', True) if mapping.get('url') else (url, False)) if source['kind'] in ('feed', 'adapter')
+    template, confirmed = ((('{' + mapping['url'] + '}', True) if mapping.get('url') else (url, False)) if source['kind'] in ('feed', 'adapter', 'profitbase')
                            else find_url_template(mapping, flat, url, html, source))
     host = urllib.parse.urlsplit(url).hostname
     index = project_index(url) if source['kind'] == 'html' or source['kind'] == 'api' else {}
@@ -1215,6 +1329,15 @@ def analyze(url):
     if not lots:
         raise FeedError('Записи нашлись, но ни одной с ценой и площадью')
     warnings = []
+    if source.get('kind') == 'profitbase' and source.get('direct_links'):
+        warnings.append('Каталог Profitbase: ссылки лотов ведут на карточки '
+                        'smart-catalog.profitbase.ru. Проверь домен посадочных страниц перед запуском рекламы.')
+    if source['kind'] == 'html':
+        warnings.append('Лоты взяты из HTML страницы. Полнота каталога не подтверждена: '
+                        'сайт может подгружать остальные квартиры отдельно.')
+    if source.get('schema') == 'hydra' and urllib.parse.urlsplit(url).query:
+        warnings.append('Загружен полный каталог в продаже. Фильтры страницы могут отличаться: '
+                        'проверь состав лотов перед созданием фида.')
     if not confirmed:
         warnings.append('Страницу отдельной квартиры найти не удалось: все офферы будут вести '
                         'на введённую страницу. Директ может посчитать их дублями.')

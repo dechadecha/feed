@@ -1,0 +1,262 @@
+"""Регрессия поиска источников и повторной загрузки сохраненной схемы."""
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+if os.name == 'nt':
+    sys.modules.setdefault('fcntl', types.ModuleType('fcntl'))
+import engine
+import catalogs
+
+
+BASE = 'https://example.org'
+
+
+def rows(start=0, count=3):
+    return [{'id': str(n), 'price': 10_000_000 + n, 'area': 40.5 + n,
+             'url': BASE + '/flat/' + str(n)} for n in range(start, start + count)]
+
+
+def hydra():
+    return {'apartments': {str(n): dict(b=1, s=2, f=5, n=n, rc=2, sq=50.5 + n,
+            st=(1 if n < 3 else n - 3), tc=20_000_000, ptc=18_000_000,
+            tcd=(17_000_000 if n == 1 else None), plan='/plan.png') for n in range(1, 6)}}
+
+
+def fake_fetch(responses):
+    def fetch(url, **kwargs):
+        if url not in responses:
+            raise OSError('Not found')
+        value = responses[url]
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value)
+        return value.encode(), 'application/json', url
+    return fetch
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for name, value in [('DATA', self.tmp.name), ('PAUSE', 0)]:
+            p = patch.object(engine, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch.object(engine.time, 'sleep')
+        p.start()
+        self.addCleanup(p.stop)
+
+    def load(self, responses, source=None):
+        source = source or {'kind': 'api', 'url': BASE + '/api/flats/', 'path': 'results'}
+        with patch.object(engine, 'fetch', side_effect=fake_fetch(responses)):
+            return engine.load_records({'source': source})
+
+    def test_old_absolute_next(self):
+        a, b = BASE + '/api/flats/', BASE + '/api/flats/?page=2'
+        actual = self.load({a: {'results': rows(), 'next': b}, b: {'results': rows(3), 'next': None}})
+        self.assertEqual(actual, rows() + rows(3))
+
+    def test_relative_next_and_links(self):
+        a, b = BASE + '/api/flats/', BASE + '/api/flats/?page=2'
+        actual = self.load({a: {'results': rows(), 'links': {'next': '?page=2'}},
+                            b: {'results': rows(3, 1), 'links': {'next': None}}})
+        self.assertEqual(len(actual), 4)
+
+    def test_old_pages(self):
+        a = BASE + '/api/flats/'
+        actual = self.load({a: {'results': rows(), 'pagination': {'pages': 2}},
+                            a + '?page=2': {'results': rows(3), 'pagination': {'pages': 2}}})
+        self.assertEqual(len(actual), 6)
+
+    def test_pagination_metadata_only_on_first_page(self):
+        a = BASE + '/api/flats/'
+        actual = self.load({a: {'results': rows(), 'pagination': {'pages': 3}},
+                            a + '?page=2': {'results': rows(3)},
+                            a + '?page=3': {'results': rows(6, 1)}})
+        self.assertEqual(len(actual), 7)
+
+    def test_page_parameter_replaced_not_duplicated(self):
+        a = BASE + '/api/flats/?page=1&limit=3'
+        actual = self.load({a: {'results': rows(), 'meta': {'last_page': 2, 'current_page': 1}},
+                            a.replace('page=1', 'page=2'): {'results': rows(3), 'meta': {'last_page': 2, 'current_page': 2}}},
+                           {'url': a, 'kind': 'api', 'path': 'results'})
+        self.assertEqual(len(actual), 6)
+
+    def test_offset(self):
+        a = BASE + '/api/flats/?limit=3&offset=0'
+        actual = self.load({a: {'results': rows(), 'total': 4},
+                            a.replace('offset=0', 'offset=3'): {'results': rows(3, 1), 'total': 4}},
+                           {'url': a, 'kind': 'api', 'path': 'results'})
+        self.assertEqual(len(actual), 4)
+
+    def test_incomplete_and_repeating_pages_fail(self):
+        a = BASE + '/api/flats/'
+        cases = [{a: {'results': rows(), 'total': 20}},
+                 {a: {'results': rows(), 'next': a}},
+                 {a: {'results': rows(), 'next': '?page=2'}, a + '?page=2': {'results': rows()}},
+                 {a: {'results': rows(), 'next': 'https://another.org/api'}}]
+        for response in cases:
+            with self.subTest(response=response), self.assertRaises(engine.FeedError):
+                self.load(response)
+
+    def test_new_endpoint_from_config_and_script_on_arbitrary_host(self):
+        html = '<script>config={JSON_FOLDER:"\\u002Fcustom\\u002Fjson"}</script>'
+        js = 'function x(){var a="/data.json";return a}'
+        self.assertIn(BASE + '/custom/json/data.json', catalogs.endpoint_urls(BASE, [html, js]))
+        self.assertIn(BASE + '/another/data.json', catalogs.endpoint_urls(BASE, ['{"JSON_FOLDER":"/another"}', js]))
+
+    def test_external_scripts_and_endpoints_excluded(self):
+        html = '<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'
+        self.assertEqual(catalogs.script_urls(BASE, html), [BASE + '/app.js'])
+        self.assertEqual(catalogs.endpoint_urls(BASE, ['"http://127.0.0.1/data.json"']), [])
+
+    def test_dictionary_ids_preserved(self):
+        payload = {'catalog': {str(n): dict(price=20_000_000, area=50.5 + n) for n in range(3)}}
+        path, result = engine.records_in(payload)
+        self.assertEqual(path, 'catalog')
+        self.assertEqual([r['_catalog_key'] for r in result], ['0', '1', '2'])
+        self.assertEqual(self.load({BASE: payload}, {'kind': 'api', 'url': BASE, 'path': path}), result)
+
+    def test_hydra_profile_price_status_and_urls(self):
+        records = catalogs.collection(hydra()['apartments'])
+        template = catalogs.hydra_template(BASE, '<a href="/choose?building=1&section=2&floor=5&flat=1">', records)
+        self.assertTrue(template.startswith(BASE + '/choose?'))
+        result = catalogs.normalize(records, {'schema': 'hydra', 'lot_template': template})
+        self.assertEqual([r['id'] for r in result], ['1', '2', '4'])
+        self.assertEqual([r['price'] for r in result], [17_000_000, 18_000_000, 18_000_000])
+        self.assertEqual(result[0]['url'], BASE + '/choose?building=1&section=2&floor=5&flat=1')
+
+    def test_hydra_without_ssr_links_uses_bundle_evidence(self):
+        js = 'var p=new URLSearchParams({building:b,section:s,floor:f,flat:n});return"".concat(root,"/choose?").concat(p.toString())'
+        self.assertTrue(catalogs.hydra_template(BASE, js, []).startswith(BASE + '/choose?'))
+        self.assertIsNone(catalogs.hydra_template(BASE, '', []))
+
+    def test_end_to_end_new_source_beats_seo_and_refreshes(self):
+        page = BASE + '/search'
+        html = '<script type="application/ld+json">' + json.dumps(rows()) + '</script>'
+        html += '<script>config={JSON_FOLDER:"/custom"}</script><script src="/app.js"></script>'
+        html += '<a href="/choose?building=1&section=2&floor=5&flat=1">'
+        responses = {page: html, BASE + '/app.js': 'var file="/data.json";', BASE + '/custom/data.json': hydra()}
+        with patch.object(engine, 'fetch', side_effect=fake_fetch(responses)):
+            source, records, _ = engine.discover(page)
+            self.assertEqual(source['schema'], 'hydra')
+            self.assertEqual(source['url'], BASE + '/custom/data.json')
+            self.assertEqual(engine.load_records({'source': source}), records)
+            self.assertEqual(len(records), 3)
+
+    def test_old_html_source_and_next_payload(self):
+        html = '<script>window.data=' + json.dumps(rows()) + '</script>'
+        with patch.object(engine, 'fetch', side_effect=fake_fetch({BASE: html})):
+            source, records, _ = engine.discover(BASE)
+            self.assertEqual(source['kind'], 'html')
+            self.assertEqual(engine.load_records({'source': source, 'map': {'price': 'price', 'area': 'area'}}), records)
+        escaped = '<script>self.__next_f.push([1,' + json.dumps(json.dumps(rows())) + '])</script>'
+        self.assertEqual(engine.html_candidates(escaped)[0], rows())
+
+    def test_old_standard_api_discovery(self):
+        responses = {BASE: '<html></html>', BASE + '/api/flats/?limit=10000': rows()}
+        with patch.object(engine, 'fetch', side_effect=fake_fetch(responses)):
+            source, result, _ = engine.discover(BASE)
+            self.assertEqual(source['kind'], 'api')
+            self.assertEqual(result, rows())
+
+    def test_failed_new_source_does_not_block_working_old_api(self):
+        responses = {BASE: '<script>var url="/catalog.json";</script>',
+                     BASE + '/catalog.json': {'results': rows(), 'total': 50},
+                     BASE + '/api/flats/?limit=10000': rows(10)}
+        with patch.object(engine, 'fetch', side_effect=fake_fetch(responses)):
+            source, result, _ = engine.discover(BASE)
+            self.assertEqual(source['url'], BASE + '/api/flats/?limit=10000')
+            self.assertEqual(result, rows(10))
+
+    def test_direct_json_catalog(self):
+        with patch.object(engine, 'fetch', side_effect=fake_fetch({BASE: {'results': rows()}})):
+            self.assertEqual(engine.discover(BASE)[1], rows())
+
+    def test_old_feed_formats_and_refresh(self):
+        samples = [
+            ('yrl', '<realty-feed><offer internal-id="1"><price><value>10000000</value></price><area><value>40</value></area></offer></realty-feed>'),
+            ('yml', '<yml_catalog><shop><offers><offer id="1"><price>10000000</price><param name="Площадь">40</param></offer></offers></shop></yml_catalog>'),
+            ('cian', '<feed><object><ExternalId>1</ExternalId><Category>newBuildingFlatSale</Category><BargainTerms><Price>10000000</Price></BargainTerms><TotalArea>40</TotalArea></object></feed>'),
+            ('avito', '<Ads><Ad><Id>1</Id><Price>10000000</Price><Square>40</Square></Ad></Ads>'),
+            ('csv', 'id;price;area\n1;10000000;40\n2;11000000;50\n')]
+        for fmt, body in samples:
+            with self.subTest(fmt=fmt), patch.object(engine, 'fetch', side_effect=fake_fetch({BASE: body})):
+                source, records, _ = engine.discover(BASE)
+                self.assertEqual(source['format'], fmt)
+                self.assertEqual(engine.load_records({'source': source}), records)
+
+    def test_old_adapter_priority_and_refresh(self):
+        adapter = {'host': 'example.org', 'code': r'/project/(\w+)', 'url': BASE + '/graphql',
+                   'query': 'query {}', 'variables': {'code': '{code}'}, 'path': 'data.lots',
+                   'lot_url': BASE + '/flat/{id}'}
+        with patch.object(engine, 'adapters', return_value=[adapter]), patch.object(engine, 'fetch',
+                side_effect=fake_fetch({BASE + '/graphql': {'data': {'lots': rows()}}})):
+            source, result, _ = engine.discover(BASE + '/project/test')
+            self.assertEqual(source['kind'], 'adapter')
+            self.assertEqual(engine.load_records({'source': source}), result)
+
+    def test_project_name_without_ai(self):
+        cases = [('<title>Подбор квартир в Дом Дау по параметрам</title>', 'Дом Дау'),
+                 ('<title>Подбор квартир в Дом Пример по параметрам</title>', 'Дом Пример'),
+                 ('<h1>ЖК «Северный парк»</h1>', 'Северный парк'),
+                 ('<title>Квартиры в ЖК «Новый сад» — официальный сайт</title>', 'Новый сад'),
+                 ('<title>Купить квартиру в Москве</title>', '')]
+        for html, expected in cases:
+            with self.subTest(html=html):
+                self.assertEqual(engine.project_name([], None, {}, html), expected)
+
+    def test_idalite_discovery_and_refresh_on_arbitrary_domain(self):
+        project = '12345678-1234-1234-1234-123456789012'
+        page = BASE + '/flats'
+        html = '<script src="https://cdn.idalite.ru/n/app.js"></script>"catalog/' + project + '/residential/plans/a.jpg"'
+        source = catalogs.idalite_source(page, html)
+        raw = [dict(id='a', slug='studio-a', project_id=project, status='free',
+                    project_name='Тестовый дом', total_area=30, price=5000000, old_price=5500000,
+                    rooms=0, floor_number=3, total_floors=20, layout_plan='catalog/a.jpg', finishing_type='pre_fine')]
+        with patch.object(engine, 'fetch', side_effect=fake_fetch({page: html, source['url']: raw})):
+            found, result, _ = engine.discover(page)
+            self.assertEqual(found, source)
+            self.assertEqual(engine.load_records({'source': found}), result)
+            self.assertEqual(result[0]['url'], BASE + '/flats/studio-a')
+            self.assertEqual(result[0]['complex'], 'Тестовый дом')
+            self.assertEqual(result[0]['oldprice'], 5500000)
+            self.assertTrue(result[0]['plan'].endswith('/catalog/a.jpg@jpg'))
+
+    def test_idalite_rejects_wrong_project_and_sold_lots(self):
+        for r in [dict(project_id='other', status='free'), dict(project_id='wanted', status='sold')]:
+            with self.assertRaises(catalogs.CatalogError):
+                catalogs.normalize([r], {'schema': 'idalite', 'project_id': 'wanted'})
+
+    def test_array_total_header_pagination(self):
+        start = BASE + '/list?limit=3&offset=0'
+        def fetch(url, **kw):
+            kw['response_headers']['x-total-count'] = '4'
+            return json.dumps(rows(0, 3) if 'offset=0' in url else rows(3, 1)).encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            result = engine.load_api({'url': start, 'path': ''})
+        self.assertEqual(len(result), 4)
+
+    def test_array_pagination_without_total_header(self):
+        start = BASE + '/list?limit=3&offset=0'
+        with patch.object(engine, 'fetch', side_effect=fake_fetch({start: rows(),
+                start.replace('offset=0', 'offset=3'): rows(3, 1)})):
+            result = engine.load_api({'url': start, 'path': '', 'page_size': 3})
+        self.assertEqual(len(result), 4)
+
+    def test_project_metadata_and_existing_index_priority(self):
+        html = '<script type="application/ld+json">' + json.dumps({'@graph': [
+            {'@type': 'Organization', 'name': 'Застройщик'},
+            {'@type': 'ApartmentComplex', 'name': 'ЖК «Тестовый»'}]}) + '</script>'
+        self.assertEqual(engine.project_name([], None, {}, html), 'Тестовый')
+        self.assertEqual(engine.project_name([], {'value': '123'}, {'123': 'Из справочника'}, html), 'Из справочника')
+        html += '<script type="application/ld+json">' + json.dumps({'@type': 'ApartmentComplex', 'name': 'Другой'}) + '</script>'
+        self.assertEqual(engine.project_name([], None, {}, html), '')
+
+
+if __name__ == '__main__':
+    unittest.main()
