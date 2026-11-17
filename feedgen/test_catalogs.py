@@ -110,9 +110,13 @@ class CatalogTests(unittest.TestCase):
         self.assertIn(BASE + '/another/data.json', catalogs.endpoint_urls(BASE, ['{"JSON_FOLDER":"/another"}', js]))
 
     def test_external_scripts_and_endpoints_excluded(self):
-        html = '<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'
-        self.assertEqual(catalogs.script_urls(BASE, html), [BASE + '/app.js'])
+        html = ('<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'
+                '<script src="https://cdn.example.org/chunk.js"></script>')
+        self.assertEqual(catalogs.script_urls(BASE, html),
+                         [BASE + '/app.js', 'https://cdn.example.org/chunk.js'])
         self.assertEqual(catalogs.endpoint_urls(BASE, ['"http://127.0.0.1/data.json"']), [])
+        self.assertTrue(catalogs.related_site(BASE, 'https://api.example.org/graphql'))
+        self.assertFalse(catalogs.related_site(BASE, 'https://api.evil.org/graphql'))
 
     def test_dictionary_ids_preserved(self):
         payload = {'catalog': {str(n): dict(price=20_000_000, area=50.5 + n) for n in range(3)}}

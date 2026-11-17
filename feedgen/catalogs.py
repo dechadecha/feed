@@ -72,6 +72,26 @@ def same_origin(a, b):
     return (x.scheme, x.netloc.lower()) == (y.scheme, y.netloc.lower())
 
 
+def related_site(a, b):
+    """Same site or a sibling CDN/API subdomain; never an unrelated host or IP."""
+    x, y = urlsplit(a), urlsplit(b)
+    if x.scheme not in ('http', 'https') or y.scheme not in ('http', 'https'):
+        return False
+    if same_origin(a, b):
+        return True
+    hx = (x.hostname or '').encode('idna').decode('ascii')
+    hy = (y.hostname or '').encode('idna').decode('ascii')
+    if (not hx or not hy or re.fullmatch(r'[\d.]+|[\da-f:]+', hx, re.I)
+            or re.fullmatch(r'[\d.]+|[\da-f:]+', hy, re.I)):
+        return False
+    def site(host):
+        labels = host.lower().split('.')
+        common = {('co', 'uk'), ('com', 'au'), ('com', 'br'), ('co', 'jp'), ('co', 'kz')}
+        size = 3 if len(labels) >= 3 and tuple(labels[-2:]) in common else 2
+        return '.'.join(labels[-size:]) if len(labels) >= size else host
+    return site(hx) == site(hy)
+
+
 def idalite_source(page_url, html):
     """Профиль платформы Idalite: проект берём из данных страницы, не из домена."""
     if urlsplit(page_url).path.rstrip('/') != '/flats':
@@ -102,24 +122,27 @@ def endpoint_urls(page_url, documents):
             if value.startswith('/') and re.fullmatch(r'/[\w.-]+\.json', value):
                 files.append(value)
             path = urlsplit(value).path
+            query = dict(parse_qsl(urlsplit(value).query))
+            graphql_get = (path.rstrip('/').endswith(('/graphql', '/gql'))
+                           and ('query' in query or 'extensions' in query))
             if not (value.startswith(('/', 'https://', 'http://')) and
-                    (path.endswith('.json') or '/api/' in path)):
+                    (path.endswith('.json') or '/api/' in path or graphql_get)):
                 continue
             if re.search(r'manifest|package|tsconfig|map\.json|/locales/|/(?:feedback|recaptcha|login|logout|auth)(?:/|$)', path, re.I):
                 continue
             url = urljoin(page_url, value)
-            if same_origin(page_url, url):
+            if related_site(page_url, url):
                 urls.append(url)
     joined = [urljoin(page_url, folder.rstrip('/') + name)
               for folder in dict.fromkeys(folders) for name in dict.fromkeys(files)
-              if same_origin(page_url, urljoin(page_url, folder))]
+              if related_site(page_url, urljoin(page_url, folder))]
     return list(dict.fromkeys(joined + urls))[:40]
 
 
 def script_urls(page_url, html):
     urls = [urljoin(page_url, unescape(x)) for x in
             re.findall(r'<script\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']', html, re.I)]
-    return list(dict.fromkeys(u for u in urls if same_origin(page_url, u)))[:16]
+    return list(dict.fromkeys(u for u in urls if related_site(page_url, u)))[:16]
 
 
 def collection(value):

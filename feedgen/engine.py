@@ -37,6 +37,7 @@ import formats
 import catalogs
 import profitbase
 import macro_catalog
+import modern
 
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
@@ -258,6 +259,10 @@ def html_text(html):
 
 def html_candidates(html):
     found = []
+    for payload in modern.embedded_payloads(html):
+        for _, recs in lists_in(payload):
+            if score(recs):
+                found.append(recs)
     for content in re.findall(r'<script\b[^>]*type=["\']application/(?:ld\+)?json["\'][^>]*>(.*?)</script>', html, re.S | re.I):
         try:
             for _, recs in lists_in(json.loads(content)):
@@ -298,6 +303,26 @@ def records_in(payload):
     return best_path, best
 
 
+def graphql_records_in(payload):
+    """GraphQL pages are often small (2 records in tests, fewer on last page)."""
+    best, best_path = [], None
+    def visit(value, path='', depth=0):
+        nonlocal best, best_path
+        if depth > 10:
+            return
+        if isinstance(value, list):
+            records = [item for item in value if isinstance(item, dict)]
+            if len(records) >= 2 and len(records) == len(value) and score(records) and len(records) > len(best):
+                best, best_path = records, path
+            for index, item in enumerate(value[:10]):
+                visit(item, f'{path}[{index}]', depth + 1)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                visit(item, f'{path}.{key}' if path else key, depth + 1)
+    visit(payload)
+    return best_path, best
+
+
 def dig(obj, path):
     for part in re.findall(r'[^.\[\]]+|\[\d+\]', path or ''):
         obj = obj[int(part[1:-1])] if part.startswith('[') else obj[part]
@@ -316,6 +341,8 @@ def load_api(source, first=None):
             response_headers = {}
             payload = first if first is not None else json.loads(text_of(fetch(url, accept='application/json', response_headers=response_headers)[0]))
             first = None
+            if source.get('schema') == 'nuxt':
+                payload = modern.unflatten_nuxt(payload)
             part = catalogs.collection(dig(payload, source['path']))
             signature = hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()
             if signature in signatures:
@@ -349,6 +376,105 @@ def load_api(source, first=None):
         raise catalogs.CatalogError('Каталог превышает лимит 100 страниц')
     except (catalogs.CatalogError, KeyError, TypeError, ValueError) as exc:
         raise FeedError(f'Не удалось прочитать полный каталог: {exc}') from exc
+
+
+def graphql_meta(payload):
+    """Total and Relay pageInfo from a GraphQL response."""
+    totals, page_info = [], None
+    def visit(value, depth=0):
+        nonlocal page_info
+        if depth > 10:
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ('totalCount', 'total_count', 'total') and type(item) is int and item >= 0:
+                    totals.append(item)
+                if key == 'pageInfo' and isinstance(item, dict):
+                    page_info = item
+                elif isinstance(item, (dict, list)):
+                    visit(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value[:10]:
+                visit(item, depth + 1)
+    visit(payload)
+    return (max(totals) if totals else None), page_info
+
+
+def load_graphql(source, first=None):
+    """Replay a literal public GraphQL query and verify its pagination."""
+    records, signatures = [], set()
+    variables = dict(source.get('variables') or {})
+    path = source.get('path')
+    expected = None
+    try:
+        for _ in range(100):
+            body = {'query': source['query'], 'variables': variables}
+            if source.get('operation_name'):
+                body['operationName'] = source['operation_name']
+            payload = first if first is not None else json.loads(text_of(fetch(
+                source['url'], body=json.dumps(body).encode(),
+                accept='application/graphql-response+json, application/json',
+                headers={'Content-Type': 'application/json'})[0]))
+            first = None
+            if not isinstance(payload, dict) or payload.get('errors') and not payload.get('data'):
+                raise catalogs.CatalogError('GraphQL вернул ошибку вместо каталога')
+            if path is None:
+                path, part = graphql_records_in(payload)
+                if not part:
+                    raise catalogs.CatalogError('GraphQL не вернул список объектов недвижимости')
+                source['path'] = path
+            else:
+                part = catalogs.collection(dig(payload, path))
+            signature = hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()
+            if signature in signatures:
+                raise catalogs.CatalogError('GraphQL повторяет одну страницу вместо следующих')
+            signatures.add(signature)
+            records.extend(part)
+            total, page_info = graphql_meta(payload)
+            if expected is not None and total is not None and total != expected:
+                raise catalogs.CatalogError('Количество объектов GraphQL изменилось во время загрузки')
+            expected = total if total is not None else expected
+            if expected is not None and expected > MAX_LOTS:
+                raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+            if len(records) > MAX_LOTS:
+                raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+            if expected is not None and len(records) >= expected:
+                if len(records) != expected:
+                    raise catalogs.CatalogError(f'GraphQL вернул {len(records)} объектов при заявленных {expected}')
+                source['pagination_confirmed'] = True
+                return records
+            advanced = False
+            if page_info is not None and page_info.get('hasNextPage') is True:
+                cursor = page_info.get('endCursor')
+                key = next((k for k in variables if re.search(r'after|cursor', k, re.I)), None)
+                if key is None or cursor in (None, ''):
+                    raise catalogs.CatalogError('GraphQL сообщил следующую страницу без курсора')
+                variables[key], advanced = cursor, True
+            elif page_info is not None and page_info.get('hasNextPage') is False:
+                source['pagination_confirmed'] = True
+                return records
+            if not advanced:
+                for pattern in (r'offset|skip', r'^(?:page|pageNumber)$'):
+                    key = next((k for k, v in variables.items()
+                                if re.search(pattern, k, re.I) and type(v) is int), None)
+                    if key:
+                        variables[key] += len(part) if re.search(r'offset|skip', key, re.I) else 1
+                        advanced = True
+                        break
+            size = next((v for k, v in variables.items()
+                         if re.search(r'limit|first|pageSize|perPage|take', k, re.I) and type(v) is int), None)
+            if advanced and (expected is not None or page_info is not None or size and len(part) >= size):
+                if not part:
+                    raise catalogs.CatalogError('GraphQL завершил каталог пустой страницей до заявленного количества')
+                time.sleep(PAUSE)
+                continue
+            if expected is not None and len(records) < expected:
+                raise catalogs.CatalogError(f'GraphQL отдал {len(records)} из {expected} объектов без пагинации')
+            source['pagination_confirmed'] = False
+            return records
+        raise catalogs.CatalogError('GraphQL превышает лимит 100 страниц')
+    except (catalogs.CatalogError, KeyError, TypeError, ValueError) as exc:
+        raise FeedError(f'Не удалось прочитать полный GraphQL-каталог: {exc}') from exc
 
 
 def load_profitbase(source):
@@ -392,15 +518,28 @@ def discover_macro(page_url, documents):
 
 def catalog_documents(page_url, html):
     documents, size, started = [html], 0, time.monotonic()
-    for url in catalogs.script_urls(page_url, html):
-        if size >= 16 * 1024 * 1024 or time.monotonic() - started > 40:
+    queue, visited = catalogs.script_urls(page_url, html), set()
+    while queue and len(visited) < 24:
+        if size >= 20 * 1024 * 1024 or time.monotonic() - started > 40:
             break
+        url = queue.pop(0)
+        if url in visited:
+            continue
+        visited.add(url)
         try:
             body, _, _ = fetch(url, limit=4 * 1024 * 1024, tries=1, timeout=8)
         except (OSError, FeedError, http_errors()):
             continue
         size += len(body)
-        documents.append(text_of(body))
+        text = text_of(body)
+        documents.append(text)
+        dependencies = [u for u in modern.script_dependencies(url, text, page_url)
+                        if u not in visited and u not in queue]
+        # Route/data chunks usually name catalog entities. Inspect their imports next.
+        if re.search(r'graphql|\$fetch|flat|apartment|propert|catalog|realty', text, re.I):
+            queue[0:0] = dependencies
+        else:
+            queue.extend(dependencies)
     return documents
 
 
@@ -533,6 +672,7 @@ def discover(page_url):
     log('страница получена, ищу квартиры в её коде')
     cands = html_candidates(html)
     best = {'kind': 'html', 'url': final}, (cands[0] if cands else [])
+    embedded_partial = modern.payload_incomplete(html, score)
     log(f'в HTML: {len(best[1])} записей; проверяю API сайта')
     documents = catalog_documents(final, html)
     macro = discover_macro(page_url, documents)
@@ -545,23 +685,38 @@ def discover(page_url):
             raise FeedError('Каталог Profitbase не вернул квартир в продаже')
         log(f'Каталог Profitbase: {len(records)} квартир в продаже')
         return pb_source, records, html
-    explicit_urls = catalogs.endpoint_urls(final, documents)
+    explicit_urls = modern.data_urls(final, html) + catalogs.endpoint_urls(final, documents)
     evidence = '\n'.join(documents)
     urls = list(dict.fromkeys(explicit_urls + api_urls(final, html)))
     incomplete = []
+    for source in modern.graphql_sources(final, documents):
+        time.sleep(0.15)
+        try:
+            recs = load_graphql(source)
+        except (FeedError, OSError, http_errors()) as exc:
+            incomplete.append(str(exc))
+            log(f'GraphQL {urllib.parse.urlsplit(source["url"]).path} не загружен целиком: {type(exc).__name__}')
+            continue
+        log(f'GraphQL {urllib.parse.urlsplit(source["url"]).path}: {len(recs)} записей')
+        if len(recs) > len(best[1]):
+            best = source, recs
     for url in urls:
         time.sleep(0.15)
         try:
             body, ctype, _ = fetch(url, tries=1, timeout=20, accept='application/json')
             if body.lstrip()[:1] not in (b'{', b'['):
                 continue
-            payload = json.loads(text_of(body))
+            raw_payload = json.loads(text_of(body))
+            payload = (modern.unflatten_nuxt(raw_payload)
+                       if urllib.parse.urlsplit(url).path.endswith('_payload.json') else raw_payload)
             source = api_source(url, payload, final, evidence)
+            if source and payload is not raw_payload:
+                source['schema'] = 'nuxt'
         except (urllib.error.HTTPError, OSError, ValueError, FeedError):
             continue
         if source:
             try:
-                recs = load_api(source, payload)
+                recs = load_api(source, raw_payload)
             except (FeedError, OSError, http_errors()) as exc:
                 incomplete.append(str(exc))
                 log(f'источник {urllib.parse.urlsplit(url).path} не загружен целиком: {type(exc).__name__}')
@@ -571,7 +726,9 @@ def discover(page_url):
             log(f'API {urllib.parse.urlsplit(url).path}: {len(recs)} записей')
             if len(recs) > len(best[1]) or (recs and source.get('schema') == 'hydra'):
                 best = source, recs
-    if incomplete and best[0]['kind'] == 'html':
+    if (incomplete or embedded_partial) and best[0]['kind'] == 'html':
+        if embedded_partial and not incomplete:
+            incomplete.append('Nuxt/Next сообщил, что в исходном списке есть следующая страница')
         raise FeedError('Найден каталог, но загрузить его целиком не удалось. ' + incomplete[0])
     if not best[1]:
         raise FeedError('Не нашла список квартир ни в коде страницы, ни в API. Частая причина: '
@@ -592,6 +749,8 @@ def from_feed(data):
 
 def load_records(spec):
     source = spec['source']
+    if source['kind'] == 'graphql':
+        return load_graphql(source)
     if source['kind'] == 'macro':
         return load_macro(source)
     if source['kind'] == 'profitbase':
@@ -1377,6 +1536,9 @@ def analyze(url):
     if source.get('schema') == 'hydra' and urllib.parse.urlsplit(url).query:
         warnings.append('Загружен полный каталог в продаже. Фильтры страницы могут отличаться: '
                         'проверь состав лотов перед созданием фида.')
+    if source.get('schema') == 'graphql' and not source.get('pagination_confirmed'):
+        warnings.append('GraphQL не сообщил общее количество и пагинацию. Проверь число лотов: '
+                        'источник мог вернуть только одну страницу.')
     if not confirmed:
         warnings.append('Страницу отдельной квартиры найти не удалось: все офферы будут вести '
                         'на введённую страницу. Директ может посчитать их дублями.')

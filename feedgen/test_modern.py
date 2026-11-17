@@ -1,0 +1,189 @@
+import json
+import os
+import sys
+import types
+import unittest
+from unittest.mock import patch
+
+if os.name == 'nt':
+    sys.modules.setdefault('fcntl', types.ModuleType('fcntl'))
+import engine
+import modern
+
+BASE = 'https://example.org'
+
+
+def rows(start=0, count=3):
+    return [{'id': str(n), 'price': 10_000_000 + n, 'area': 40.5 + n,
+             'url': BASE + '/flat/' + str(n)} for n in range(start, start + count)]
+
+
+def flatten_nuxt(value):
+    values = []
+    def put(item):
+        index = len(values)
+        values.append(None)
+        if isinstance(item, dict):
+            values[index] = {key: put(child) for key, child in item.items()}
+        elif isinstance(item, list):
+            values[index] = [put(child) for child in item]
+        else:
+            values[index] = item
+        return index
+    put(value)
+    return values
+
+
+class ModernFrameworkTests(unittest.TestCase):
+    def setUp(self):
+        self.sleep = patch.object(engine.time, 'sleep')
+        self.sleep.start()
+        self.addCleanup(self.sleep.stop)
+
+    def test_next_payload_and_refresh_url(self):
+        payload = {'buildId': 'build-123', 'page': '/flats',
+                   'props': {'pageProps': {'lots': rows()}}}
+        html = '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(payload) + '</script>'
+        self.assertEqual(engine.html_candidates(html)[0], rows())
+        self.assertEqual(modern.data_urls(BASE + '/flats?city=1', html),
+                         [BASE + '/_next/data/build-123/flats.json?city=1'])
+
+    def test_nuxt_flat_payload_and_wrapper(self):
+        values = flatten_nuxt({'data': {'lots': rows()}})
+        html = '<script id="__NUXT_DATA__" type="application/json">' + json.dumps(values) + '</script>'
+        self.assertEqual(engine.html_candidates(html)[0], rows())
+        wrapped = [['ShallowReactive', 1], {'lots': 2}, [3, 4, 5],
+                   {'id': 6, 'price': 7, 'area': 8},
+                   {'id': 9, 'price': 10, 'area': 11},
+                   {'id': 12, 'price': 13, 'area': 14},
+                   '1', 10000000, 40.5, '2', 11000000, 41.5, '3', 12000000, 42.5]
+        self.assertEqual(modern.unflatten_nuxt(wrapped)['lots'][0]['price'], 10000000)
+
+    def test_partial_nuxt_hydration_is_not_accepted_as_full_catalog(self):
+        values = flatten_nuxt({'data': {'itemList': rows(0, 3),
+                                        'pagination': {'haveItem': True, 'page': 2}}})
+        html = '<script id="__NUXT_DATA__" type="application/json">' + json.dumps(values) + '</script>'
+        with patch.object(engine, 'fetch', return_value=(html.encode(), 'text/html', BASE)), \
+             patch.object(engine, 'adapter_for', return_value=(None, None)):
+            with self.assertRaisesRegex(engine.FeedError, 'целиком'):
+                engine.discover(BASE)
+
+    def test_recursive_chunk_dependencies_stay_on_related_site(self):
+        script = ('import "./route.js"; import("https://cdn.example.org/catalog.js"); '
+                  'import("https://evil.test/tracker.js")')
+        self.assertEqual(modern.script_dependencies(BASE + '/_nuxt/app.js', script, BASE),
+                         [BASE + '/_nuxt/route.js', 'https://cdn.example.org/catalog.js'])
+
+    def graphql_script(self, variables=None, query=None):
+        body = {'query': query or 'query Lots($limit:Int!,$offset:Int!){lots{items{id price area url} totalCount}}',
+                'variables': variables or {'limit': 2, 'offset': 0}}
+        return 'fetch("/graphql",{method:"POST",headers:{},body:JSON.stringify(' + json.dumps(body) + ')})'
+
+    def test_graphql_literal_discovery_safety(self):
+        sources = modern.graphql_sources(BASE, [self.graphql_script()])
+        self.assertEqual(sources[0]['url'], BASE + '/graphql')
+        self.assertEqual(sources[0]['variables']['limit'], 2)
+        mutation = self.graphql_script(query='mutation Delete { deleteAll }')
+        self.assertEqual(modern.graphql_sources(BASE, [mutation]), [])
+        external = self.graphql_script().replace('"/graphql"', '"https://other.example/graphql"')
+        self.assertEqual(modern.graphql_sources(BASE, [external]), [])
+        dynamic = 'fetch("/graphql",{method:"POST",body:JSON.stringify({query:q,variables:v})})'
+        self.assertEqual(modern.graphql_sources(BASE, [dynamic]), [])
+
+    def test_graphql_offset_pagination_and_refresh(self):
+        source = modern.graphql_sources(BASE, [self.graphql_script()])[0]
+        offsets = []
+        def fetch(url, **kwargs):
+            request = json.loads(kwargs['body'])
+            offset = request['variables']['offset']
+            offsets.append(offset)
+            part = rows(offset, min(2, 3 - offset))
+            value = {'data': {'lots': {'items': part, 'totalCount': 3}}}
+            return json.dumps(value).encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            actual = engine.load_graphql(source)
+            again = engine.load_records({'source': source})
+        self.assertEqual(actual, rows())
+        self.assertEqual(again, rows())
+        self.assertEqual(offsets, [0, 2, 0, 2])
+        self.assertTrue(source['pagination_confirmed'])
+
+    def test_graphql_cursor_pagination(self):
+        source = modern.graphql_sources(BASE, [self.graphql_script(
+            variables={'first': 2, 'after': None},
+            query='query Lots($first:Int!,$after:String){lots(first:$first,after:$after){nodes{id price area} pageInfo{hasNextPage endCursor}}}')])[0]
+        def fetch(url, **kwargs):
+            after = json.loads(kwargs['body'])['variables']['after']
+            part = rows(0, 2) if after is None else rows(2, 1)
+            info = {'hasNextPage': after is None, 'endCursor': 'next' if after is None else None}
+            value = {'data': {'lots': {'nodes': part, 'pageInfo': info}}}
+            return json.dumps(value).encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            self.assertEqual(engine.load_graphql(source), rows())
+
+    def test_graphql_incomplete_response_rejected(self):
+        source = modern.graphql_sources(BASE, [self.graphql_script(variables={'limit': 2})])[0]
+        value = {'data': {'lots': {'items': rows(0, 2), 'totalCount': 5}}}
+        with patch.object(engine, 'fetch', return_value=(json.dumps(value).encode(), 'application/json', BASE + '/graphql')):
+            with self.assertRaises(engine.FeedError):
+                engine.load_graphql(source)
+
+    def test_end_to_end_next_data_beats_small_ssr_sample(self):
+        payload = {'buildId': 'build123', 'props': {'pageProps': {'lots': rows(0, 3)}}}
+        html = '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(payload) + '</script>'
+        data_url = BASE + '/_next/data/build123/index.json'
+        responses = {BASE: html, data_url: {'pageProps': {'lots': rows(0, 7)}}}
+        def fetch(url, **kwargs):
+            if url not in responses:
+                raise OSError('not found')
+            value = responses[url]
+            if not isinstance(value, str):
+                value = json.dumps(value)
+            return value.encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch), patch.object(engine, 'adapter_for', return_value=(None, None)):
+            source, actual, _ = engine.discover(BASE)
+        self.assertEqual(source['url'], data_url)
+        self.assertEqual(actual, rows(0, 7))
+
+    def test_external_nuxt_payload_refresh(self):
+        payload = flatten_nuxt({'data': {'lots': rows(0, 4)}})
+        page = '<script id="__NUXT_DATA__" type="application/json" data-src="/_payload.json"></script>'
+        responses = {BASE: page, BASE + '/_payload.json': payload}
+        def fetch(url, **kwargs):
+            if url not in responses:
+                raise OSError('not found')
+            value = responses[url]
+            if not isinstance(value, str):
+                value = json.dumps(value)
+            return value.encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch), patch.object(engine, 'adapter_for', return_value=(None, None)):
+            source, actual, _ = engine.discover(BASE)
+            refreshed = engine.load_records({'source': source})
+        self.assertEqual(source['schema'], 'nuxt')
+        self.assertEqual(actual, rows(0, 4))
+        self.assertEqual(refreshed, actual)
+
+    def test_end_to_end_graphql_and_refresh(self):
+        script = self.graphql_script()
+        page = '<script src="/app.js"></script>'
+        def fetch(url, **kwargs):
+            if url == BASE:
+                return page.encode(), 'text/html', url
+            if url == BASE + '/app.js':
+                return script.encode(), 'application/javascript', url
+            if url == BASE + '/graphql':
+                request = json.loads(kwargs['body'])
+                offset = request['variables']['offset']
+                value = {'data': {'lots': {'items': rows(offset, min(2, 3 - offset)), 'totalCount': 3}}}
+                return json.dumps(value).encode(), 'application/json', url
+            raise OSError('not found')
+        with patch.object(engine, 'fetch', side_effect=fetch), patch.object(engine, 'adapter_for', return_value=(None, None)):
+            source, actual, _ = engine.discover(BASE)
+            refreshed = engine.load_records({'source': source})
+        self.assertEqual(source['kind'], 'graphql')
+        self.assertEqual(actual, rows())
+        self.assertEqual(refreshed, rows())
+
+
+if __name__ == '__main__':
+    unittest.main()
