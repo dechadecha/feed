@@ -38,6 +38,7 @@ import catalogs
 import profitbase
 import macro_catalog
 import modern
+import browser_catalog
 
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
@@ -353,6 +354,16 @@ def load_api(source, first=None):
             if isinstance(payload, list) and response_headers.get('x-total-count', '').isdigit():
                 page_meta = {'total': int(response_headers['x-total-count'])}
             nxt, total = catalogs.next_page(page_meta, url, len(records), len(part), pagination)
+            if source.get('page_size') and total is not None:
+                if len(records) >= total:
+                    nxt = None
+                else:
+                    parts = urllib.parse.urlsplit(url)
+                    query = dict(urllib.parse.parse_qsl(parts.query))
+                    if 'offset' in query:
+                        query['limit'] = str(source['page_size'])
+                        query['offset'] = str(len(records))
+                        nxt = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
             if not nxt and source.get('page_size') and len(part) == source['page_size'] and total is None:
                 parts = urllib.parse.urlsplit(url)
                 query = dict(urllib.parse.parse_qsl(parts.query))
@@ -556,6 +567,59 @@ def api_source(url, payload, page_url, html):
     return source
 
 
+def discover_browser(page_url):
+    """Use a browser only to reveal a public GET endpoint, then verify by direct replay."""
+    try:
+        responses = browser_catalog.capture(page_url)
+    except browser_catalog.BrowserUnavailable:
+        return None
+    except Exception as exc:
+        log(f'браузерный поиск не завершён: {type(exc).__name__}')
+        return None
+    candidates = []
+    for item in responses:
+        source = api_source(item['url'], item['payload'], page_url, '')
+        if not source:
+            continue
+        try:
+            sample = catalogs.collection(dig(item['payload'], source['path']))[:20]
+        except (KeyError, TypeError, ValueError):
+            continue
+        def property_row(row):
+            keys = {str(key).lower() for key in row}
+            has_price = any('price' in key or 'cost' in key for key in keys)
+            has_area = any(key in ('area', 'square', 'total_area', 'area_total') for key in keys)
+            has_identity = any(key in ('rooms', 'room', 'floor', 'flat_id', 'apartment_id',
+                                       'unit_id', 'number') for key in keys)
+            return has_price and has_area and has_identity
+        if not sample or sum(property_row(row) for row in sample) < max(2, len(sample) // 2):
+            continue
+        parts = urllib.parse.urlsplit(source['url'])
+        query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+        try:
+            if 'limit' in query and 0 < int(query['limit'][0]) < 100:
+                query['limit'] = ['100']
+                source['url'] = urllib.parse.urlunsplit(parts._replace(
+                    query=urllib.parse.urlencode(query, doseq=True)))
+                source['page_size'] = 100
+        except (TypeError, ValueError):
+            pass
+        url_priority = bool(re.search(r'/(?:flats?|apartments?|lots?|units?)(?:/|\?|$)', item['url'], re.I))
+        candidates.append((url_priority, len(sample), source))
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    best = None
+    for priority, _, source in candidates[:3]:
+        try:
+            records = load_api(source)  # do not save a browser-only or session-only request
+        except (FeedError, OSError, http_errors()):
+            continue
+        if records and (best is None or len(records) > len(best[1])):
+            best = source, records
+        if priority and records:
+            return source, records
+    return best
+
+
 # ─── Источники с особым API (GraphQL и т. п.) ───────────────────────────────
 # Описания лежат только на сервере: data/sources.json, список
 # {"host", "code": regex с кодом проекта из ссылки, "url", "query", "variables" ("{code}" подставится),
@@ -700,6 +764,15 @@ def discover(page_url):
         log(f'GraphQL {urllib.parse.urlsplit(source["url"]).path}: {len(recs)} записей')
         if len(recs) > len(best[1]):
             best = source, recs
+    # Large client-side apps expose many incidental endpoints. Observing the endpoint
+    # actually used by the catalog is both faster and more precise than probing them all.
+    if best[0]['kind'] == 'html' and not best[1] and len(explicit_urls) > 10:
+        log('на странице много динамических API; определяю запрос каталога в браузере')
+        browser = discover_browser(final)
+        if browser:
+            source, records = browser
+            log(f'браузер нашёл обновляемый API: {len(records)} записей')
+            return source, records, html
     for url in urls:
         time.sleep(0.15)
         try:
@@ -726,6 +799,13 @@ def discover(page_url):
             log(f'API {urllib.parse.urlsplit(url).path}: {len(recs)} записей')
             if len(recs) > len(best[1]) or (recs and source.get('schema') == 'hydra'):
                 best = source, recs
+    if best[0]['kind'] == 'html' and (not best[1] or incomplete or embedded_partial):
+        log('быстрые способы не дали полный каталог; проверяю запросы страницы в браузере')
+        browser = discover_browser(final)
+        if browser:
+            source, records = browser
+            log(f'браузер нашёл обновляемый API: {len(records)} записей')
+            return source, records, html
     if (incomplete or embedded_partial) and best[0]['kind'] == 'html':
         if embedded_partial and not incomplete:
             incomplete.append('Nuxt/Next сообщил, что в исходном списке есть следующая страница')

@@ -3,19 +3,21 @@ import os
 import sys
 import types
 import unittest
+import urllib.parse
 from unittest.mock import patch
 
 if os.name == 'nt':
     sys.modules.setdefault('fcntl', types.ModuleType('fcntl'))
 import engine
 import modern
+import browser_catalog
 
 BASE = 'https://example.org'
 
 
 def rows(start=0, count=3):
     return [{'id': str(n), 'price': 10_000_000 + n, 'area': 40.5 + n,
-             'url': BASE + '/flat/' + str(n)} for n in range(start, start + count)]
+             'rooms': 2, 'url': BASE + '/flat/' + str(n)} for n in range(start, start + count)]
 
 
 def flatten_nuxt(value):
@@ -64,7 +66,8 @@ class ModernFrameworkTests(unittest.TestCase):
                                         'pagination': {'haveItem': True, 'page': 2}}})
         html = '<script id="__NUXT_DATA__" type="application/json">' + json.dumps(values) + '</script>'
         with patch.object(engine, 'fetch', return_value=(html.encode(), 'text/html', BASE)), \
-             patch.object(engine, 'adapter_for', return_value=(None, None)):
+             patch.object(engine, 'adapter_for', return_value=(None, None)), \
+             patch.object(browser_catalog, 'capture', side_effect=browser_catalog.BrowserUnavailable()):
             with self.assertRaisesRegex(engine.FeedError, 'целиком'):
                 engine.discover(BASE)
 
@@ -73,6 +76,85 @@ class ModernFrameworkTests(unittest.TestCase):
                   'import("https://evil.test/tracker.js")')
         self.assertEqual(modern.script_dependencies(BASE + '/_nuxt/app.js', script, BASE),
                          [BASE + '/_nuxt/route.js', 'https://cdn.example.org/catalog.js'])
+
+    def test_browser_fallback_saves_only_replayable_api(self):
+        page = '<html><script>window.__NUXT__={}</script></html>'
+        api = BASE + '/api/flats/?city=1'
+        project_rows = [{'id': n, 'min_price_flat': 10_000_000, 'square': 50,
+                         'name': 'Project'} for n in range(5)]
+        responses = [
+            {'url': BASE + '/api/projects/', 'payload': {'items': project_rows}},
+            {'url': api, 'payload': {'items': rows(0, 5)}},
+        ]
+        def fetch(url, **kwargs):
+            if url == BASE:
+                return page.encode(), 'text/html', url
+            if url == api:
+                return json.dumps({'items': rows(0, 5)}).encode(), 'application/json', url
+            raise OSError('not found')
+        with patch.object(engine, 'fetch', side_effect=fetch), \
+             patch.object(engine, 'adapter_for', return_value=(None, None)), \
+             patch.object(browser_catalog, 'capture', return_value=responses):
+            source, actual, _ = engine.discover(BASE)
+            refreshed = engine.load_records({'source': source})
+        self.assertEqual(source['kind'], 'api')
+        self.assertEqual(source['url'], api)
+        self.assertNotIn('payload', source)
+        self.assertEqual(actual, rows(0, 5))
+        self.assertEqual(refreshed, actual)
+
+    def test_browser_response_that_cannot_be_replayed_is_rejected(self):
+        page = '<html><script>window.__NUXT__={}</script></html>'
+        responses = [{'url': BASE + '/private/flats', 'payload': {'items': rows(0, 5)}}]
+        def fetch(url, **kwargs):
+            if url == BASE:
+                return page.encode(), 'text/html', url
+            raise OSError('session required')
+        with patch.object(engine, 'fetch', side_effect=fetch), \
+             patch.object(engine, 'adapter_for', return_value=(None, None)), \
+             patch.object(browser_catalog, 'capture', return_value=responses):
+            with self.assertRaises(engine.FeedError):
+                engine.discover(BASE)
+
+    def test_many_incidental_endpoints_use_browser_before_probing(self):
+        page = '<html><script src="/app.js"></script></html>'
+        script = ';'.join('fetch("/api/incidental%d/")' % n for n in range(12))
+        api = BASE + '/api/flats/'
+        responses = [{'url': api, 'payload': {'items': rows(0, 6)}}]
+        calls = []
+        def fetch(url, **kwargs):
+            calls.append(url)
+            if url == BASE:
+                return page.encode(), 'text/html', url
+            if url == BASE + '/app.js':
+                return script.encode(), 'application/javascript', url
+            if url == api:
+                return json.dumps({'items': rows(0, 6)}).encode(), 'application/json', url
+            raise AssertionError('incidental endpoint was probed before browser: ' + url)
+        with patch.object(engine, 'fetch', side_effect=fetch), \
+             patch.object(engine, 'adapter_for', return_value=(None, None)), \
+             patch.object(browser_catalog, 'capture', return_value=responses):
+            source, actual, _ = engine.discover(BASE)
+        self.assertEqual(source['url'], api)
+        self.assertEqual(actual, rows(0, 6))
+        self.assertNotIn(BASE + '/api/incidental0/', calls)
+
+    def test_browser_api_ignores_broken_next_page_size(self):
+        source = {'kind': 'api', 'url': BASE + '/api/flats/?offset=0&limit=100',
+                  'path': 'results', 'page_size': 100}
+        offsets = []
+        def fetch(url, **kwargs):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+            offset = int(query['offset'])
+            offsets.append(offset)
+            part = rows(offset, min(100, 150 - offset))
+            payload = {'count': 150, 'results': part,
+                       'next': BASE + '/api/flats/?offset=8&limit=8'}
+            return json.dumps(payload).encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            actual = engine.load_api(source)
+        self.assertEqual(len(actual), 150)
+        self.assertEqual(offsets, [0, 100])
 
     def graphql_script(self, variables=None, query=None):
         body = {'query': query or 'query Lots($limit:Int!,$offset:Int!){lots{items{id price area url} totalCount}}',
