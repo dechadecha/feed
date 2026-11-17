@@ -36,6 +36,7 @@ import feedin
 import formats
 import catalogs
 import profitbase
+import macro_catalog
 
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
@@ -364,6 +365,31 @@ def profitbase_source(page_url, documents):
         raise FeedError(str(exc)) from exc
 
 
+def load_macro(source):
+    try:
+        return macro_catalog.load(source, fetch, MAX_LOTS, PAUSE)
+    except (catalogs.CatalogError, KeyError, TypeError, ValueError) as exc:
+        raise FeedError(f'Не удалось прочитать каталог MACRO: {exc}') from exc
+
+
+def macro_source(page_url, documents):
+    try:
+        return macro_catalog.discover(page_url, documents)
+    except catalogs.CatalogError as exc:
+        raise FeedError(str(exc)) from exc
+
+
+def discover_macro(page_url, documents):
+    source = macro_source(page_url, documents)
+    if source:
+        records = load_macro(source)
+        if not records:
+            raise FeedError('Каталог MACRO не вернул свободного жилья в продаже')
+        log(f'Каталог MACRO: {len(records)} объектов жилья в продаже')
+        return source, records, documents[0]
+    return None
+
+
 def catalog_documents(page_url, html):
     documents, size, started = [html], 0, time.monotonic()
     for url in catalogs.script_urls(page_url, html):
@@ -476,6 +502,9 @@ def discover(page_url):
     if len(data) > MAX_PAGE:
         raise FeedError('Страница слишком большая')
     html = text_of(data)
+    macro = discover_macro(page_url, [html])
+    if macro:
+        return macro
     pb_source = profitbase_source(page_url, [html])
     if pb_source:
         records = load_profitbase(pb_source)
@@ -506,6 +535,9 @@ def discover(page_url):
     best = {'kind': 'html', 'url': final}, (cands[0] if cands else [])
     log(f'в HTML: {len(best[1])} записей; проверяю API сайта')
     documents = catalog_documents(final, html)
+    macro = discover_macro(page_url, documents)
+    if macro:
+        return macro
     pb_source = profitbase_source(page_url, documents)
     if pb_source:
         records = load_profitbase(pb_source)
@@ -560,6 +592,8 @@ def from_feed(data):
 
 def load_records(spec):
     source = spec['source']
+    if source['kind'] == 'macro':
+        return load_macro(source)
     if source['kind'] == 'profitbase':
         return load_profitbase(source)
     if source['kind'] == 'adapter':
@@ -881,7 +915,9 @@ def finishing_value(v):
 
 
 def text_value(v):
-    if v in (None, '', False, True) or isinstance(v, (list, dict)):
+    # bool is a subclass of int: membership in (False, True) also matched 0/1
+    # and silently removed the first floor/section from otherwise valid lots.
+    if v is None or v == '' or isinstance(v, (bool, list, dict)):
         return None
     return str(v).strip()[:80] or None
 
@@ -1301,7 +1337,7 @@ def analyze(url):
     title = (re.search(r'<title[^>]*>(.*?)</title>', html, re.S) or [None, ''])[1].strip()
     flat = [flatten(r) for r in records]
     log(f'нашла {len(flat)} записей, определяю поля')
-    if source.get('schema') in ('hydra', 'idalite', 'profitbase') or (source['kind'] == 'feed' and source.get('format') in feedin.KNOWN):   # поля уже наши, нейросеть не нужна
+    if source.get('schema') in ('hydra', 'idalite', 'profitbase', 'macro') or (source['kind'] == 'feed' and source.get('format') in feedin.KNOWN):   # поля уже наши, нейросеть не нужна
         mapping = {f: (f if any(r.get(f) not in (None, '') for r in flat) else None) for f in FIELDS}
         names = [r.get('complex') for r in flat if r.get('complex')]
         project = max(set(names), key=names.count) if names else None
@@ -1315,11 +1351,14 @@ def analyze(url):
     filt = find_filter(flat, url)
     groups = None if filt else find_groups(flat)
     log('ищу, как открывается страница квартиры')
-    template, confirmed = ((('{' + mapping['url'] + '}', True) if mapping.get('url') else (url, False)) if source['kind'] in ('feed', 'adapter', 'profitbase')
+    template, confirmed = ((('{' + mapping['url'] + '}', True) if mapping.get('url') else (url, False)) if source['kind'] in ('feed', 'adapter', 'profitbase', 'macro')
                            else find_url_template(mapping, flat, url, html, source))
     host = urllib.parse.urlsplit(url).hostname
     index = project_index(url) if source['kind'] == 'html' or source['kind'] == 'api' else {}
-    project = (project_name(flat, filt, index, html) if html else None) or project
+    page_project = project_name(flat, filt, index, html) if html else None
+    # MACRO already returns the exact complex title for every lot. Site titles
+    # often append developer/SEO text and must not replace that value.
+    project = project or page_project if source.get('schema') == 'macro' else page_project or project
     if groups and index:
         groups['labels'] = {v: index[v] for v in groups['values'] if v in index}
     hints, page_text = page_hints(url, html) if html else ({}, '')
