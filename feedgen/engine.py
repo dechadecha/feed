@@ -488,6 +488,87 @@ def load_graphql(source, first=None):
         raise FeedError(f'Не удалось прочитать полный GraphQL-каталог: {exc}') from exc
 
 
+def _post_paging(body, received):
+    """Advance one conventional offset/page value inside a JSON request body."""
+    size = None
+    def find_size(value, depth=0):
+        nonlocal size
+        if depth > 8 or size is not None:
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if (re.search(r'^(?:limit|first|pageSize|perPage|take)$', str(key), re.I)
+                        and type(item) is int and item > 0):
+                    size = item
+                    return
+                find_size(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value[:20]:
+                find_size(item, depth + 1)
+    find_size(body)
+
+    def advance(value, pattern, step, depth=0):
+        if depth > 8:
+            return False
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if re.search(pattern, str(key), re.I) and type(item) is int:
+                    value[key] = item + step
+                    return True
+            return any(advance(item, pattern, step, depth + 1)
+                       for item in value.values() if isinstance(item, (dict, list)))
+        if isinstance(value, list):
+            return any(advance(item, pattern, step, depth + 1)
+                       for item in value[:20] if isinstance(item, (dict, list)))
+        return False
+    changed = advance(body, r'^(?:offset|skip|from)$', received)
+    if not changed:
+        changed = advance(body, r'^(?:page|pageNumber|currentPage)$', 1)
+    return changed, size
+
+
+def load_post_api(source, first=None):
+    """Replay a public JSON POST search and verify conventional body pagination."""
+    body = json.loads(json.dumps(source['body']))
+    records, signatures, expected = [], set(), None
+    try:
+        for _ in range(100):
+            payload = first if first is not None else json.loads(text_of(fetch(
+                source['url'], body=json.dumps(body).encode(), accept='application/json',
+                headers={'Content-Type': 'application/json', 'Origin': source['origin']})[0]))
+            first = None
+            part = catalogs.collection(dig(payload, source['path']))
+            signature = hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()
+            if signature in signatures:
+                raise catalogs.CatalogError('POST API повторяет одну страницу вместо следующих')
+            signatures.add(signature)
+            records.extend(part)
+            total, _ = graphql_meta(payload)
+            if expected is not None and total is not None and total != expected:
+                raise catalogs.CatalogError('Количество объектов POST API изменилось во время загрузки')
+            expected = total if total is not None else expected
+            if len(records) > MAX_LOTS or expected is not None and expected > MAX_LOTS:
+                raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+            if expected is not None and len(records) >= expected:
+                if len(records) != expected:
+                    raise catalogs.CatalogError(f'POST API вернул {len(records)} объектов при заявленных {expected}')
+                source['pagination_confirmed'] = True
+                return catalogs.normalize(records, source)
+            changed, size = _post_paging(body, len(part))
+            if changed and (expected is not None or size and len(part) >= size):
+                if not part:
+                    raise catalogs.CatalogError('POST API завершился до заявленного количества')
+                time.sleep(PAUSE)
+                continue
+            if expected is not None and len(records) < expected:
+                raise catalogs.CatalogError(f'POST API отдал {len(records)} из {expected} объектов без пагинации')
+            source['pagination_confirmed'] = False
+            return catalogs.normalize(records, source)
+        raise catalogs.CatalogError('POST API превышает лимит 100 страниц')
+    except (catalogs.CatalogError, KeyError, TypeError, ValueError) as exc:
+        raise FeedError(f'Не удалось прочитать полный POST-каталог: {exc}') from exc
+
+
 def load_profitbase(source):
     try:
         return profitbase.load(source, fetch, MAX_LOTS, PAUSE)
@@ -568,7 +649,7 @@ def api_source(url, payload, page_url, html):
 
 
 def discover_browser(page_url):
-    """Use a browser only to reveal a public GET endpoint, then verify by direct replay."""
+    """Use a browser to reveal a public endpoint, then verify it by direct replay."""
     try:
         responses = browser_catalog.capture(page_url)
     except browser_catalog.BrowserUnavailable:
@@ -581,6 +662,17 @@ def discover_browser(page_url):
         source = api_source(item['url'], item['payload'], page_url, '')
         if not source:
             continue
+        if item.get('method') == 'POST':
+            body = item.get('body')
+            query_text = body.get('query') if isinstance(body, dict) else None
+            if isinstance(query_text, str):
+                source = {'kind': 'graphql', 'schema': 'graphql', 'url': item['url'],
+                          'query': query_text, 'variables': body.get('variables') or {},
+                          'operation_name': body.get('operationName'), 'path': source['path']}
+            else:
+                parts = urllib.parse.urlsplit(page_url)
+                source.update(kind='post_api', body=body,
+                              origin=urllib.parse.urlunsplit((parts.scheme, parts.netloc, '', '', '')))
         try:
             sample = catalogs.collection(dig(item['payload'], source['path']))[:20]
         except (KeyError, TypeError, ValueError):
@@ -594,23 +686,29 @@ def discover_browser(page_url):
             return has_price and has_area and has_identity
         if not sample or sum(property_row(row) for row in sample) < max(2, len(sample) // 2):
             continue
-        parts = urllib.parse.urlsplit(source['url'])
-        query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
-        try:
-            if 'limit' in query and 0 < int(query['limit'][0]) < 100:
-                query['limit'] = ['100']
-                source['url'] = urllib.parse.urlunsplit(parts._replace(
-                    query=urllib.parse.urlencode(query, doseq=True)))
-                source['page_size'] = 100
-        except (TypeError, ValueError):
-            pass
+        if source['kind'] == 'api':
+            parts = urllib.parse.urlsplit(source['url'])
+            query_params = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+            try:
+                if 'limit' in query_params and 0 < int(query_params['limit'][0]) < 100:
+                    query_params['limit'] = ['100']
+                    source['url'] = urllib.parse.urlunsplit(parts._replace(
+                        query=urllib.parse.urlencode(query_params, doseq=True)))
+                    source['page_size'] = 100
+            except (TypeError, ValueError):
+                pass
         url_priority = bool(re.search(r'/(?:flats?|apartments?|lots?|units?)(?:/|\?|$)', item['url'], re.I))
         candidates.append((url_priority, len(sample), source))
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     best = None
     for priority, _, source in candidates[:3]:
         try:
-            records = load_api(source)  # do not save a browser-only or session-only request
+            if source['kind'] == 'graphql':
+                records = load_graphql(source)
+            elif source['kind'] == 'post_api':
+                records = load_post_api(source)
+            else:
+                records = load_api(source)
         except (FeedError, OSError, http_errors()):
             continue
         if records and (best is None or len(records) > len(best[1])):
@@ -831,6 +929,8 @@ def load_records(spec):
     source = spec['source']
     if source['kind'] == 'graphql':
         return load_graphql(source)
+    if source['kind'] == 'post_api':
+        return load_post_api(source)
     if source['kind'] == 'macro':
         return load_macro(source)
     if source['kind'] == 'profitbase':

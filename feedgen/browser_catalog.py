@@ -1,4 +1,4 @@
-"""Bounded browser fallback that observes public JSON GET responses.
+"""Bounded browser fallback that observes public JSON catalog responses.
 
 Playwright is imported lazily: ordinary discovery and every refresh stay browser-free.
 Page JavaScript is allowed to reveal an endpoint, but its response is never trusted as
@@ -28,7 +28,7 @@ def _public(url):
 
 
 def capture(page_url, timeout_ms=35_000, max_responses=80, max_bytes=12 * 1024 * 1024):
-    """Return JSON GET responses observed while rendering a public page."""
+    """Return replayable public JSON GET/POST responses observed while rendering."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -59,7 +59,7 @@ def capture(page_url, timeout_ms=35_000, max_responses=80, max_bytes=12 * 1024 *
         def response_seen(response):
             nonlocal used
             request = response.request
-            if (len(captured) >= max_responses or request.method != 'GET'
+            if (len(captured) >= max_responses or request.method not in ('GET', 'POST')
                     or request.resource_type not in ('xhr', 'fetch') or not _public(response.url)
                     or not related_site(page_url, response.url)):
                 return
@@ -73,8 +73,25 @@ def capture(page_url, timeout_ms=35_000, max_responses=80, max_bytes=12 * 1024 *
                 payload = json.loads(body)
             except Exception:
                 return
+            request_body = None
+            if request.method == 'POST':
+                raw = request.post_data or ''
+                if len(raw) > 100_000:
+                    return
+                try:
+                    request_body = json.loads(raw)
+                except (TypeError, ValueError):
+                    return
+                query = request_body.get('query') if isinstance(request_body, dict) else None
+                if isinstance(query, str) and ('mutation' in query.lower() or len(query) > 100_000):
+                    return
+                if not (isinstance(query, str) or any(
+                        word in response.url.lower() for word in
+                        ('graphql', 'search', 'filter', 'catalog', 'flat', 'apartment', 'lot', 'unit', 'realty'))):
+                    return
             used += len(body)
-            captured.append({'url': response.url, 'payload': payload})
+            captured.append({'url': response.url, 'method': request.method,
+                             'body': request_body, 'payload': payload})
 
         page.on('response', response_seen)
         try:
