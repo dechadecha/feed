@@ -74,6 +74,7 @@ td .who small{display:block;color:var(--muted)}
 .chip.role-admin{background:var(--accent-soft);color:var(--accent)}
 tr.pending td{background:var(--warn-soft)}
 .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.tabs{display:flex;gap:6px;margin-bottom:16px}.tabs button{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:99px;padding:8px 14px;font:600 14px var(--font);cursor:pointer}.tabs button.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 dialog{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--ink);padding:24px;width:min(460px,calc(100vw - 32px));box-shadow:var(--shadow)}
 dialog::backdrop{background:rgba(5,7,12,.55)}
 dialog h3{margin:0 0 6px;font-size:18px}
@@ -242,20 +243,22 @@ async function devices(){const box=$('devList');if(!box)return;let list;try{list
  box.querySelectorAll('[data-sid]').forEach(b=>b.onclick=async()=>{await api('/api/sessions/revoke',{id:b.dataset.sid});devices()});
  const all=box.querySelector('#allOut');if(all)all.onclick=async()=>{await api('/api/sessions/revoke',{all:true});devices()}}
 
-const KIND={login:'Входы',action:'Действия',open:'Открытие разделов',error:'Ошибки',security:'Безопасность',admin:'Админ'};
+const KIND={login:'Входы',action:'Действия',open:'Открытие разделов',error:'Ошибки',security:'Безопасность',admin:'Админ',bot:'Боты'};
 async function journal(){
  const p=page(`<h1>Журнал</h1><p class="muted">Кто что делал в кабинете и где ловил ошибки. Хранится 90 дней, видит только суперадмин.</p>
-  <div class="card"><div class="row"><select id="jk"><option value="">Все события</option>${Object.entries(KIND).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
+  <div class="tabs"><button class="active" data-scope="main">Основной журнал</button><button data-scope="bots">Ботские попытки</button></div>
+  <div class="card"><div class="row"><select id="jk"><option value="">Все события</option>${Object.entries(KIND).filter(([k])=>k!=='bot').map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
   <select id="ju"><option value="">Все люди</option></select><input id="jq" placeholder="Поиск по тексту" style="flex:1 1 200px"></div>
   <div class="scroll mt"><table><thead><tr><th>Когда</th><th>Кто</th><th>Что</th><th>Где и подробности</th></tr></thead><tbody id="jl"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody></table></div></div>`);
  const people=await api('/api/users');$('ju').append(...people.map(u=>new Option(fullName(u)+' · '+u.email,u.email)));
  const tone={error:'color:var(--err)',security:'color:var(--warn)'};
- async function load(){const q=new URLSearchParams({kind:$('jk').value,user:$('ju').value,q:$('jq').value.trim()});
+ let scope='main';async function load(){const q=new URLSearchParams({scope,kind:scope==='bots'?'':$('jk').value,user:$('ju').value,q:$('jq').value.trim()});
   const list=await api('/api/admin/events?'+q);
   $('jl').innerHTML=list.length?list.map(e=>`<tr><td style="white-space:nowrap">${new Date(e.at*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'})}</td>
    <td>${esc(e.email||'—')}<br><small class="muted">${esc(e.ip)}</small></td><td style="${tone[e.kind]||''}"><b>${esc(e.what)}</b><br><small class="muted">${KIND[e.kind]||e.kind}</small></td>
    <td><small>${esc(e.page)}${e.detail?`<br><span class="muted" style="white-space:pre-wrap">${esc(e.detail.slice(0,400))}</span>`:''}</small></td></tr>`).join('')
    :'<tr><td colspan="4" class="empty">Ничего не нашлось</td></tr>'}
+ p.querySelectorAll('[data-scope]').forEach(b=>b.onclick=()=>{scope=b.dataset.scope;p.querySelectorAll('[data-scope]').forEach(x=>x.classList.toggle('active',x===b));$('jk').disabled=$('ju').disabled=scope==='bots';load()});
  let t;$('jk').onchange=$('ju').onchange=load;$('jq').oninput=()=>{clearTimeout(t);t=setTimeout(load,300)};load()}
 
 async function users(){
@@ -275,10 +278,12 @@ async function users(){
    <td><div class="who"><span class="ava" data-ava></span><div><b>${esc(fullName(u))}</b><small>${esc(u.email)}${u.twofa?' · 2FA':''}</small></div></div></td>
    <td>${isOwner()?`<select data-role ${u.id===me.id?'disabled title="Свою роль поменять нельзя"':''}>${Object.entries(ROLE).map(([k,v])=>`<option value="${k}" ${k===u.role?'selected':''}>${v}</option>`).join('')}</select>`:`<span class="chip ${u.role==='owner'||u.role==='admin'?'role-admin':''}">${ROLE[u.role]}</span>`}</td>
    <td>${u.role==='owner'?'<span class="chip role-admin">все фиды</span>':`<div class="chips">${u.grants.map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="muted">—</span>'}</div>`}</td>
-   <td><small>вход: ${when(u.last_login)}<br><span class="muted">активность: ${when(u.last_seen)}</span></small></td>
-   <td><div class="acts">${(isOwner()||STAFF.includes(u.role))&&u.id!==me.id?`<button class="btn ghost small" data-pass>Задать пароль</button><button class="btn ghost small" data-link>Ссылка сброса</button>${u.twofa?'<button class="btn ghost small" data-tfa>Сбросить 2FA</button>':''}<button class="btn danger small" data-del>Удалить</button>`:''}</div></td></tr>`).join('');
+   <td><small>вход: ${when(u.last_login)}<br><span class="muted">активность: ${when(u.last_seen)}</span>${u.lock_until>Date.now()/1000?`<br><span style="color:var(--err)">вход заблокирован до ${when(u.lock_until)}</span>`:u.failed_logins?`<br><span style="color:var(--warn)">неверных паролей: ${u.failed_logins} из 3</span>`:''}</small></td>
+   <td><div class="acts">${(isOwner()||STAFF.includes(u.role))&&u.id!==me.id?`<button class="btn ghost small" data-lock>${u.lock_until>Date.now()/1000?'Разблокировать':'Блокировка'}</button><button class="btn ghost small" data-pass>Задать пароль</button><button class="btn ghost small" data-link>Ссылка сброса</button>${u.twofa?'<button class="btn ghost small" data-tfa>Сбросить 2FA</button>':''}<button class="btn danger small" data-del>Удалить</button>`:''}</div></td></tr>`).join('');
   $('ul').querySelectorAll('tr').forEach((tr,i)=>{const u=list[i];ava(tr.querySelector('[data-ava]'),u);
    const rs=tr.querySelector('[data-role]');if(rs)rs.onchange=async e=>{try{await api(`/api/users/${u.id}/role`,{role:e.target.value});load()}catch(x){alert(x.message);load()}};
+   const lock=tr.querySelector('[data-lock]');if(lock)lock.onclick=()=>dialog(`<h3>Блокировка входа</h3><p class="muted">Для ${esc(u.email)}. Текущий статус: ${u.lock_until>Date.now()/1000?'заблокирован до '+when(u.lock_until):'вход разрешён'}.</p><select name="seconds" style="width:100%;margin-top:12px"><option value="0">Снять блокировку</option><option value="300">Заблокировать на 5 минут</option><option value="600">Заблокировать на 10 минут</option><option value="3600">Заблокировать на 1 час</option><option value="7200">Заблокировать на 2 часа</option></select><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no">Отмена</button><button class="btn" value="ok">Применить</button></div>`,
+     f=>api(`/api/users/${u.id}/lock`,{seconds:+f.seconds.value})).then(ok=>ok&&load());
    const pb=tr.querySelector('[data-pass]');if(pb)pb.onclick=()=>dialog(`<h3>Новый пароль</h3><p class="muted">Для ${esc(u.email)}. Он выйдет на всех устройствах.</p><input name="p" type="text" minlength="8" required autocomplete="off" placeholder="8+ символов, Aa и цифра"><div class="note err" hidden style="margin-top:12px"></div><div class="row"><button class="btn ghost" value="no" formnovalidate>Отмена</button><button class="btn" value="ok">Сохранить</button></div>`,
      f=>api(`/api/users/${u.id}/password`,{password:f.p.value}));
    const lb=tr.querySelector('[data-link]');if(lb)lb.onclick=async()=>{try{const r=await api(`/api/users/${u.id}/link`,{});

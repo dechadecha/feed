@@ -77,7 +77,8 @@ def db():
         con.commit()
     have = {r['name'] for r in con.execute('pragma table_info(users)')}
     for col, kind in (('totp', "text default ''"), ('totp_pending', "text default ''"), ('totp_step', 'integer default 0'),
-                      ('recovery', "text default ''")):
+                      ('recovery', "text default ''"), ('failed_logins', 'integer default 0'),
+                      ('lock_until', 'integer default 0')):
         if col not in have:
             con.execute(f'alter table users add column {col} {kind}')
     return con
@@ -205,6 +206,19 @@ def too_many(con, key, limit=8, window=900):
     con.execute('insert into attempts values(?,?)', (key, now))
     con.commit()
     return n >= limit
+
+
+def attempt_limited(con, key, limit=8, window=900):
+    """Check failed-login history without counting a successful login as an attempt."""
+    now = int(time.time())
+    con.execute('delete from attempts where at<?', (now - window,))
+    return con.execute('select count(*) from attempts where key=?', (key,)).fetchone()[0] >= limit
+
+
+def record_attempt(con, *keys):
+    now = int(time.time())
+    con.executemany('insert into attempts values(?,?)', [(key, now) for key in keys])
+    con.commit()
 
 
 # --- письма: одна вёрстка на все. Таблицы и стили в атрибутах: так письмо одинаково выглядит
@@ -440,6 +454,8 @@ class Handler(BaseHTTPRequestHandler):
                 for u in users:
                     u['grants'] = grants.get(u['id'], [])
                     u['last_login'], u['last_seen'] = last_login.get(u['id']), last_seen.get(u['id'])
+                    row = con.execute('select failed_logins, lock_until from users where id=?', (u['id'],)).fetchone()
+                    u['failed_logins'], u['lock_until'] = row['failed_logins'], row['lock_until']
                 return self.send(200, users)
             if path == '/api/admin/events':
                 if not user or user['role'] != 'owner':
@@ -447,12 +463,17 @@ class Handler(BaseHTTPRequestHandler):
                 from urllib.parse import parse_qs, urlsplit
                 q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
                 where, args = ['1=1'], []
+                if q.get('scope') == 'bots':
+                    where.append("kind = 'bot'")
+                else:
+                    where.append("kind <> 'bot'")
                 if q.get('kind'):
                     where.append('kind = ?'); args.append(q['kind'])
                 if q.get('user'):
                     where.append('email = ?'); args.append(q['user'])
                 if q.get('q'):
-                    where.append('(what like ? or detail like ? or page like ?)'); args += [f'%{q["q"]}%'] * 3
+                    where.append('(email like ? or ip like ? or what like ? or detail like ? or page like ?)')
+                    args += [f'%{q["q"]}%'] * 5
                 rows = con.execute(f'select * from events where {" and ".join(where)} order by at desc limit 300', args)
                 return self.send(200, [dict(r) for r in rows])
             if path == '/api/admin/projects':
@@ -516,15 +537,30 @@ class Handler(BaseHTTPRequestHandler):
             email = clean_email(body.get('email'))
             if not email:
                 return self.send(400, {'error': 'Проверь почту: нужен адрес вида имя@домен.ru'})
-            if too_many(con, 'ip:' + self.ip()) or too_many(con, 'mail:' + email):
+            if attempt_limited(con, 'ip:' + self.ip()) or attempt_limited(con, 'mail:' + email):
                 return self.send(429, {'error': 'Слишком много попыток. Подожди 15 минут'})
             u = con.execute('select * from users where email=?', (email,)).fetchone()
             password = body.get('password') if isinstance(body.get('password'), str) else ''
             # хэш считаем всегда: по времени ответа нельзя понять, есть ли такая почта
             ok = check_pw(password[:128], u['pass'] if u and u['pass'] else hash_pw('x'))
+            if u and (u['lock_until'] or 0) > now:
+                left = max(1, ((u['lock_until'] - now) + 59) // 60)
+                return self.send(429, {'error': f'Вход временно заблокирован. Попробуй через {left} мин.'})
             if not u or not u['pass'] or not ok:
-                self.event(con, 'security', 'Неудачный вход: неверная почта или пароль', email=email)
+                record_attempt(con, 'ip:' + self.ip(), 'mail:' + email)
+                if u:
+                    failed = (u['failed_logins'] or 0) + 1
+                    locked = failed >= 3
+                    con.execute('update users set failed_logins=?, lock_until=? where id=?',
+                                (0 if locked else failed, now + 300 if locked else 0, u['id']))
+                    self.event(con, 'security',
+                               'Вход заблокирован на 5 минут после трёх неверных паролей' if locked
+                               else 'Неудачный вход: неверный пароль', u)
+                else:
+                    self.event(con, 'bot', 'Неудачный вход: неизвестная почта', email=email)
                 return self.send(401, {'error': 'Неверная почта или пароль'})
+            con.execute('update users set failed_logins=0, lock_until=0 where id=?', (u['id'],))
+            con.execute('delete from attempts where key=?', ('mail:' + email,))
             if u['totp']:
                 code = body.get('code')
                 if not code:
@@ -553,10 +589,10 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 fast = True
             if body.get('website') or fast:
-                self.event(con, 'security', 'Регистрация бота отклонена', email=email, detail=f'{name} {surname}'[:200])
+                self.event(con, 'bot', 'Регистрация бота отклонена', email=email, detail=f'{name} {surname}'[:200])
                 return self.send(200, {'ok': True})       # боту незачем знать, что его раскусили
             if gibberish(name) or gibberish(surname):
-                self.event(con, 'security', 'Регистрация отклонена: имя из случайных букв', email=email, detail=f'{name} {surname}'[:200])
+                self.event(con, 'bot', 'Регистрация отклонена: имя из случайных букв', email=email, detail=f'{name} {surname}'[:200])
                 return self.send(400, {'error': 'Напиши настоящие имя и фамилию'})
             err = bad_name(name, True) or bad_name(surname, True) or weak(body.get('password'))
             if err:
@@ -730,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
                 out['link'] = reset_link(con, cur.lastrowid, hours=72)
                 out['sent'] = self.mail_invite(email, out['link'])
             return self.send(200, out)
-        m = re.fullmatch(r'/api/users/(\d+)/(role|password|link|delete|grants|reset2fa)', path)
+        m = re.fullmatch(r'/api/users/(\d+)/(role|password|link|delete|grants|reset2fa|lock)', path)
         if not m:
             return self.send(404, {'error': 'нет такого адреса'})
         uid, action = int(m.group(1)), m.group(2)
@@ -738,11 +774,11 @@ class Handler(BaseHTTPRequestHandler):
         if not target:
             return self.send(404, {'error': 'нет такого пользователя'})
         owners = con.execute("select count(*) from users where role='owner'").fetchone()[0]
-        if not owner and (action not in ('password', 'link', 'reset2fa', 'delete') or target['role'] not in STAFF):
+        if not owner and (action not in ('password', 'link', 'reset2fa', 'delete', 'lock') or target['role'] not in STAFF):
             return self.send(403, {'error': 'Это может только суперадмин'})
         names = {'role': f'роль: {body.get("role")}', 'password': 'задал пароль', 'link': 'выдал ссылку сброса',
                  'grants': f'доступ: {", ".join(map(str, body.get("slugs") or [])) or "нет"}', 'delete': 'удалил',
-                 'reset2fa': 'сбросил 2FA'}
+                 'reset2fa': 'сбросил 2FA', 'lock': 'изменил блокировку входа'}
         done = lambda: self.event(con, 'admin', f'Админ: {names.get(action, action)} — {target["email"]}', user)
         if action == 'role':
             role = body.get('role')
@@ -768,6 +804,16 @@ class Handler(BaseHTTPRequestHandler):
         elif action == 'reset2fa':        # потерял телефон и запасные коды: админ снимает 2FA, дальше вход по паролю
             con.execute("update users set totp='', totp_pending='', recovery='' where id=?", (uid,))
             con.execute('delete from sessions where user_id=?', (uid,))
+        elif action == 'lock':
+            seconds = body.get('seconds')
+            if type(seconds) is not int or seconds not in (0, 300, 600, 3600, 7200):
+                return self.send(400, {'error': 'Выбери срок блокировки из списка'})
+            if uid == user['id'] and seconds:
+                return self.send(400, {'error': 'Себя заблокировать нельзя'})
+            con.execute('update users set failed_logins=0, lock_until=? where id=?',
+                        (now + seconds if seconds else 0, uid))
+            if not seconds:
+                con.execute('delete from attempts where key=?', ('mail:' + target['email'],))
         elif action == 'link':
             link = reset_link(con, uid, hours=72)
             done()

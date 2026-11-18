@@ -192,7 +192,31 @@ def local(admin_email, admin_pw):
     check('админ сбросил 2FA: вход снова по паролю', code == 200 and 'need_code' not in json.loads(body), body[:80])
     req(f'/api/users/{uid2}/delete', {}, jar=admin)
 
-    # 9. перебор паролей
+    # 9. три неверных пароля блокируют существующий аккаунт на 5 минут; админ снимает блокировку
+    lock_email, lock_pw = f'lock{tag}@test.localhost', 'Aa123456'
+    code, body, _ = req('/api/users/create', {'email': lock_email, 'password': lock_pw, 'role': 'viewer'}, jar=admin)
+    lock_uid = json.loads(body).get('id')
+    lock_ip = {'X-Real-IP': '203.0.113.77'}
+    wrong = [req('/api/login', {'email': lock_email, 'password': 'Wrong1aa'}, headers=lock_ip)[0] for _ in range(3)]
+    code, body, _ = req('/api/login', {'email': lock_email, 'password': lock_pw}, headers=lock_ip)
+    check('три неверных пароля блокируют существующего пользователя', wrong == [401, 401, 401] and code == 429, (wrong, code))
+    code, body, _ = req('/api/users', jar=admin)
+    locked = next(x for x in json.loads(body) if x['id'] == lock_uid)
+    check('блокировка и счётчик видны администратору', locked['lock_until'] > 0 and locked['failed_logins'] == 0, locked)
+    code, _, _ = req(f'/api/users/{lock_uid}/lock', {'seconds': 0}, jar=admin)
+    code2, _, _ = req('/api/login', {'email': lock_email, 'password': lock_pw}, headers=lock_ip)
+    check('администратор снимает блокировку входа', code == 200 and code2 == 200, (code, code2))
+    req(f'/api/users/{lock_uid}/delete', {}, jar=admin)
+
+    # 10. неизвестные почты попадают в отдельный ботский журнал
+    bot_email = f'robot{tag}@example.net'
+    req('/api/login', {'email': bot_email, 'password': 'Wrong1aa'}, headers={'X-Real-IP': '203.0.113.88'})
+    code, body, _ = req('/api/admin/events?scope=bots&q=' + bot_email, jar=admin)
+    bots = json.loads(body)
+    code2, body2, _ = req('/api/admin/events?scope=main&q=' + bot_email, jar=admin)
+    check('неизвестная почта видна только в ботском журнале', code == 200 and bots and json.loads(body2) == [], (code, len(bots)))
+
+    # 11. общий перебор по IP всё ещё упирается в 429
     codes = [req('/api/login', {'email': f'brute{tag}@test.localhost', 'password': f'Wrong{i}aa'})[0] for i in range(10)]
     check('перебор пароля упирается в 429', 429 in codes, codes)
 
