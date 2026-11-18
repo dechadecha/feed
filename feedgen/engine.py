@@ -39,6 +39,7 @@ import profitbase
 import macro_catalog
 import modern
 import browser_catalog
+import html_catalog
 
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
@@ -305,7 +306,7 @@ def records_in(payload):
 
 
 def graphql_records_in(payload):
-    """GraphQL pages are often small (2 records in tests, fewer on last page)."""
+    """Страницы GraphQL бывают маленькими: две записи и даже одна на последней странице."""
     best, best_path = [], None
     def visit(value, path='', depth=0):
         nonlocal best, best_path
@@ -390,7 +391,7 @@ def load_api(source, first=None):
 
 
 def graphql_meta(payload):
-    """Total and Relay pageInfo from a GraphQL response."""
+    """Находим общее количество и Relay pageInfo внутри ответа GraphQL."""
     totals, page_info = [], None
     def visit(value, depth=0):
         nonlocal page_info
@@ -412,7 +413,7 @@ def graphql_meta(payload):
 
 
 def load_graphql(source, first=None):
-    """Replay a literal public GraphQL query and verify its pagination."""
+    """Повторяем публичный GraphQL-запрос и проверяем его пагинацию."""
     records, signatures = [], set()
     variables = dict(source.get('variables') or {})
     path = source.get('path')
@@ -489,7 +490,7 @@ def load_graphql(source, first=None):
 
 
 def _post_paging(body, received):
-    """Advance one conventional offset/page value inside a JSON request body."""
+    """Сдвигаем стандартное поле offset/page внутри тела запроса на следующую страницу."""
     size = None
     def find_size(value, depth=0):
         nonlocal size
@@ -528,7 +529,7 @@ def _post_paging(body, received):
 
 
 def encode_post_body(body, encoding='json'):
-    """Encode a captured read-only request without preserving cookies or credentials."""
+    """Кодируем сохранённый публичный POST без cookies и данных авторизации."""
     if encoding == 'json':
         return json.dumps(body, ensure_ascii=False).encode(), 'application/json'
     if encoding == 'form':
@@ -536,6 +537,7 @@ def encode_post_body(body, encoding='json'):
     if encoding == 'graphql' and isinstance(body, str):
         return body.encode(), 'application/graphql'
     if encoding == 'multipart' and isinstance(body, dict):
+        # Фиксированная граница допустима: мы воспроизводим только простые текстовые поля.
         boundary = '----feedgen-public-catalog'
         chunks = []
         for key, values in body.items():
@@ -549,7 +551,7 @@ def encode_post_body(body, encoding='json'):
 
 
 def load_post_api(source, first=None):
-    """Replay a captured public POST search and verify conventional body pagination."""
+    """Повторяем публичный POST-каталог и проверяем стандартную пагинацию в теле."""
     body = json.loads(json.dumps(source['body']))
     records, signatures, expected = [], set(), None
     try:
@@ -651,7 +653,7 @@ def catalog_documents(page_url, html):
         documents.append(text)
         dependencies = [u for u in modern.script_dependencies(url, text, page_url)
                         if u not in visited and u not in queue]
-        # Route/data chunks usually name catalog entities. Inspect their imports next.
+        # Route/data-чанки обычно содержат названия сущностей каталога — их зависимости важнее.
         if re.search(r'graphql|\$fetch|flat|apartment|propert|catalog|realty', text, re.I):
             queue[0:0] = dependencies
         else:
@@ -672,8 +674,93 @@ def api_source(url, payload, page_url, html):
     return source
 
 
+def html_records_in(payload):
+    """Ищем карточки недвижимости в HTML-строках, вложенных в JSON-ответ."""
+    best = (None, [])
+    def visit(value, path='', depth=0):
+        nonlocal best
+        if depth > 8:
+            return
+        if isinstance(value, str) and '<' in value and '>' in value:
+            records = html_catalog.records(value)
+            if score(records) and len(records) > len(best[1]):
+                best = (path, records)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                visit(item, f'{path}.{key}' if path else key, depth + 1)
+        elif isinstance(value, list):
+            for index, item in enumerate(value[:50]):
+                visit(item, f'{path}[{index}]', depth + 1)
+    visit(payload)
+    return best
+
+
+def _html_from_payload(payload, path):
+    """Достаём ранее найденную HTML-строку по сохранённому пути и разбираем карточки."""
+    value = dig(payload, path)
+    if not isinstance(value, str):
+        raise catalogs.CatalogError('HTML-фрагмент каталога изменил формат')
+    return html_catalog.records(value, minimum=1)
+
+
+def load_html_api(source, first=None):
+    """Повторяем AJAX/Bitrix-запрос, возвращающий HTML-карточки.
+
+    Пагинация меняется в сохранённом POST-теле тем же общим механизмом, что и
+    у JSON API. На последней странице допустима одна карточка или пустой HTML.
+    """
+    body = json.loads(json.dumps(source.get('body'))) if source.get('body') is not None else None
+    records, signatures, expected, advanced_once = [], set(), None, False
+    try:
+        for _ in range(100):
+            if first is not None:
+                payload = first; first = None
+            else:
+                headers = {}
+                encoded = None
+                if body is not None:
+                    encoded, content_type = encode_post_body(body, source.get('encoding', 'json'))
+                    headers['Content-Type'] = content_type
+                    if source.get('origin'): headers['Origin'] = source['origin']
+                raw, content_type, _ = fetch(source['url'], body=encoded,
+                                             accept='application/json,text/html,*/*', headers=headers)
+                if 'json' in content_type.lower():
+                    payload = json.loads(text_of(raw))
+                else:
+                    payload = {'__html__': text_of(raw)}
+            part = _html_from_payload(payload, source['html_path'])
+            # Хеш страницы помогает заметить сервер, который игнорирует page и всегда отдаёт начало.
+            signature = hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()
+            if signature in signatures:
+                raise catalogs.CatalogError('HTML API повторяет одну страницу вместо следующих')
+            signatures.add(signature)
+            records.extend(part)
+            total, _ = graphql_meta(payload)
+            expected = total if total is not None else expected
+            if len(records) > MAX_LOTS or expected is not None and expected > MAX_LOTS:
+                raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+            if expected is not None and len(records) >= expected:
+                if len(records) != expected:
+                    raise catalogs.CatalogError(f'HTML API вернул {len(records)} объектов при заявленных {expected}')
+                source['pagination_confirmed'] = True
+                return records
+            changed, size = _post_paging(body, len(part)) if body is not None else (False, None)
+            if changed and part and (expected is not None or size is None or len(part) >= size):
+                advanced_once = True
+                time.sleep(PAUSE)
+                continue
+            if expected is not None and len(records) < expected:
+                raise catalogs.CatalogError(f'HTML API отдал {len(records)} из {expected} объектов')
+            # Пустая страница после хотя бы одного перехода тоже подтверждает конец выдачи.
+            source['pagination_confirmed'] = bool(advanced_once and changed and not part)
+            return records
+        raise catalogs.CatalogError('HTML API превышает лимит 100 страниц')
+    except (catalogs.CatalogError, KeyError, TypeError, ValueError) as exc:
+        raise FeedError(f'Не удалось прочитать HTML-каталог API: {exc}') from exc
+
+
 def websocket_records_in(payload):
-    """Find even single-record lists; WebSocket catalogs often stream one lot per frame."""
+    """Ищем даже список из одной записи: поток часто присылает по одному лоту."""
     best = (None, [])
     def visit(value, path='', depth=0):
         nonlocal best
@@ -699,7 +786,7 @@ def websocket_records_in(payload):
 
 
 def discover_browser(page_url):
-    """Use a browser to reveal a public endpoint, then verify it by direct replay."""
+    """Находим источник через браузер и по возможности подтверждаем прямым повтором."""
     try:
         responses = browser_catalog.capture(page_url)
     except browser_catalog.BrowserUnavailable:
@@ -709,21 +796,43 @@ def discover_browser(page_url):
         return None
     candidates = []
     for item in responses:
+        # Сначала пробуем обычный список словарей, затем HTML-карточки внутри ответа.
         source = api_source(item['url'], item['payload'], page_url, '')
-        if not source and item.get('method') == 'WS':
+        html_path, html_records = html_records_in(item['payload']) if not source else (None, [])
+        if not source and html_records:
+            source = {'kind': 'html_api', 'url': item['url'], 'html_path': html_path}
+        # Потоки могут присылать по одной квартире, а обычному API для уверенности нужно несколько.
+        if not source and item.get('method') in ('WS', 'SSE', 'BINARY'):
             path, records = websocket_records_in(item['payload'])
             if records:
                 source = {'kind': 'api', 'url': item['url'], 'path': path}
         if not source:
             continue
         if item.get('method') == 'WS':
+            # Временный sid в query не сохраняем: при обновлении он всегда будет новым.
             parts = urllib.parse.urlsplit(item['url'])
             source.update(kind='browser_ws', page_url=page_url,
                           ws_route=urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', '')))
-        elif item.get('method') == 'POST':
+        elif item.get('method') == 'SSE':
+            parts = urllib.parse.urlsplit(item['url'])
+            source.update(kind='browser_sse', page_url=page_url,
+                          stream_route=urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', '')))
+        elif item.get('method') == 'BINARY':
+            parts = urllib.parse.urlsplit(item['url'])
+            source.update(kind='browser_binary', page_url=page_url,
+                          response_route=urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', '')))
+        elif item.get('method') == 'DOM':
+            # DOM нельзя повторить простым HTTP-запросом, поэтому сохраняем страницу и iframe.
+            source.update(kind='browser_dom', page_url=page_url, frame_url=item['url'])
+        elif item.get('request_method', item.get('method')) == 'POST':
+            # Сохраняется только безопасное тело запроса; браузерные cookies сюда не попадают.
             body = item.get('body')
             query_text = body.get('query') if isinstance(body, dict) else None
-            if isinstance(query_text, str):
+            if source['kind'] == 'html_api':
+                parts = urllib.parse.urlsplit(page_url)
+                source.update(body=body, encoding=item.get('encoding') or 'json',
+                              origin=urllib.parse.urlunsplit((parts.scheme, parts.netloc, '', '', '')))
+            elif isinstance(query_text, str):
                 source = {'kind': 'graphql', 'schema': 'graphql', 'url': item['url'],
                           'query': query_text, 'variables': body.get('variables') or {},
                           'operation_name': body.get('operationName'), 'path': source['path']}
@@ -733,17 +842,20 @@ def discover_browser(page_url):
                               encoding=item.get('encoding') or 'json',
                               origin=urllib.parse.urlunsplit((parts.scheme, parts.netloc, '', '', '')))
         try:
-            sample = catalogs.collection(dig(item['payload'], source['path']))[:20]
+            sample = (html_records if source['kind'] in ('html_api', 'browser_dom')
+                      else catalogs.collection(dig(item['payload'], source['path'])))[:20]
         except (KeyError, TypeError, ValueError):
             continue
         def property_row(row):
+            """Быстрая защита от выбора новостей, акций и других случайных списков."""
             keys = {str(key).lower() for key in row}
             has_price = any('price' in key or 'cost' in key for key in keys)
-            has_area = any(key in ('area', 'square', 'total_area', 'area_total') for key in keys)
-            has_identity = any(key in ('rooms', 'room', 'floor', 'flat_id', 'apartment_id',
-                                       'unit_id', 'number', 'id') for key in keys)
+            has_area = any('area' in key or 'square' in key for key in keys)
+            has_identity = any(any(word in key for word in
+                                   ('room', 'floor', 'flat_id', 'apartment_id', 'unit_id', 'number'))
+                               or key == 'id' for key in keys)
             return has_price and has_area and has_identity
-        minimum = 1 if item.get('method') == 'WS' else max(2, len(sample) // 2)
+        minimum = 1 if item.get('method') in ('WS', 'SSE', 'BINARY') else max(2, len(sample) // 2)
         if not sample or sum(property_row(row) for row in sample) < minimum:
             continue
         if source['kind'] == 'api':
@@ -759,6 +871,7 @@ def discover_browser(page_url):
                 pass
         url_priority = bool(re.search(r'/(?:flats?|apartments?|lots?|units?)(?:/|\?|$)', item['url'], re.I))
         candidates.append((url_priority, len(sample), source))
+    # Адрес /flats или /apartments и более крупная выборка получают больший приоритет.
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     best = None
     for priority, _, source in candidates[:3]:
@@ -769,6 +882,14 @@ def discover_browser(page_url):
                 records = load_post_api(source)
             elif source['kind'] == 'browser_ws':
                 records = load_browser_ws(source, responses)
+            elif source['kind'] == 'browser_sse':
+                records = load_browser_sse(source, responses)
+            elif source['kind'] == 'browser_binary':
+                records = load_browser_binary(source, responses)
+            elif source['kind'] == 'browser_dom':
+                records = load_browser_dom(source, responses)
+            elif source['kind'] == 'html_api':
+                records = load_html_api(source)
             else:
                 records = load_api(source)
         except (FeedError, OSError, http_errors()):
@@ -781,7 +902,7 @@ def discover_browser(page_url):
 
 
 def load_browser_ws(source, captured=None):
-    """Refresh a browser-only public WebSocket catalog and combine its data frames."""
+    """Обновляем WebSocket-каталог и объединяем его сообщения без дублей."""
     responses = captured if captured is not None else browser_catalog.capture(source['page_url'])
     records, seen, expected = [], set(), None
     for item in responses:
@@ -797,6 +918,7 @@ def load_browser_ws(source, captured=None):
             continue
         total, _ = graphql_meta(item['payload'])
         expected = total if total is not None else expected
+        # Один и тот же лот может повториться в нескольких служебных событиях.
         for row in part:
             signature = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
             if signature not in seen:
@@ -810,6 +932,87 @@ def load_browser_ws(source, captured=None):
         raise FeedError(f'Каталог превышает лимит {MAX_LOTS} лотов')
     source['pagination_confirmed'] = expected is not None
     return catalogs.normalize(records, source)
+
+
+def load_browser_sse(source, captured=None):
+    """Обновляем SSE/EventSource-каталог и объединяем публичные JSON-события."""
+    responses = captured if captured is not None else browser_catalog.capture(source['page_url'])
+    records, seen, expected = [], set(), None
+    for item in responses:
+        if item.get('method') != 'SSE':
+            continue
+        parts = urllib.parse.urlsplit(item['url'])
+        route = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+        if route != source['stream_route']:
+            continue
+        try:
+            part = catalogs.collection(dig(item['payload'], source['path']))
+        except (KeyError, TypeError, ValueError):
+            continue
+        total, _ = graphql_meta(item['payload'])
+        expected = total if total is not None else expected
+        for row in part:
+            signature = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+            if signature not in seen:
+                seen.add(signature); records.append(row)
+    if not records:
+        raise FeedError('SSE-каталог больше не вернул список объектов')
+    if expected is not None and len(records) != expected:
+        raise FeedError(f'SSE-каталог отдал {len(records)} из {expected} объектов')
+    source['pagination_confirmed'] = expected is not None
+    return catalogs.normalize(records, source)
+
+
+def load_browser_binary(source, captured=None):
+    """Обновляем MessagePack/gRPC-web источник через повторный рендер страницы.
+
+    Исходный бинарный запрос может быть специфичным для приложения, поэтому мы
+    не конструируем его сами: публичная страница повторяет собственный запрос.
+    """
+    responses = captured if captured is not None else browser_catalog.capture(source['page_url'])
+    records, seen, expected = [], set(), None
+    for item in responses:
+        if item.get('method') != 'BINARY':
+            continue
+        parts = urllib.parse.urlsplit(item['url'])
+        route = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+        if route != source['response_route']:
+            continue
+        try:
+            part = catalogs.collection(dig(item['payload'], source['path']))
+        except (KeyError, TypeError, ValueError):
+            continue
+        total, _ = graphql_meta(item['payload'])
+        expected = total if total is not None else expected
+        for row in part:
+            signature = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+            if signature not in seen:
+                seen.add(signature); records.append(row)
+    if not records:
+        raise FeedError('Бинарный каталог больше не вернул список объектов')
+    if expected is not None and len(records) != expected:
+        raise FeedError(f'Бинарный каталог отдал {len(records)} из {expected} объектов')
+    source['pagination_confirmed'] = expected is not None
+    return catalogs.normalize(records, source)
+
+
+def load_browser_dom(source, captured=None):
+    """Обновляем каталог, полный список которого существует только в готовом DOM."""
+    responses = captured if captured is not None else browser_catalog.capture(source['page_url'])
+    # На странице и во вложенных iframe могут быть разные карточки: берём крупнейший каталог.
+    best = []
+    for item in responses:
+        if item.get('method') != 'DOM':
+            continue
+        if source.get('frame_url') and not catalogs.related_site(source['frame_url'], item['url']):
+            continue
+        _, records = html_records_in(item['payload'])
+        if len(records) > len(best):
+            best = records
+    if not best:
+        raise FeedError('Отрисованный каталог больше не содержит карточек объектов')
+    source['pagination_confirmed'] = False
+    return best[:MAX_LOTS]
 
 
 # ─── Источники с особым API (GraphQL и т. п.) ───────────────────────────────
@@ -956,8 +1159,8 @@ def discover(page_url):
         log(f'GraphQL {urllib.parse.urlsplit(source["url"]).path}: {len(recs)} записей')
         if len(recs) > len(best[1]):
             best = source, recs
-    # Large client-side apps expose many incidental endpoints. Observing the endpoint
-    # actually used by the catalog is both faster and more precise than probing them all.
+    # Большие приложения содержат много случайных API. Наблюдать реальный запрос каталога
+    # быстрее и точнее, чем по очереди проверять каждый найденный адрес.
     if best[0]['kind'] == 'html' and not best[1] and len(explicit_urls) > 10:
         log('на странице много динамических API; определяю запрос каталога в браузере')
         browser = discover_browser(final)
@@ -1025,8 +1228,16 @@ def load_records(spec):
         return load_graphql(source)
     if source['kind'] == 'post_api':
         return load_post_api(source)
+    if source['kind'] == 'html_api':
+        return load_html_api(source)
     if source['kind'] == 'browser_ws':
         return load_browser_ws(source)
+    if source['kind'] == 'browser_sse':
+        return load_browser_sse(source)
+    if source['kind'] == 'browser_binary':
+        return load_browser_binary(source)
+    if source['kind'] == 'browser_dom':
+        return load_browser_dom(source)
     if source['kind'] == 'macro':
         return load_macro(source)
     if source['kind'] == 'profitbase':
@@ -1350,8 +1561,8 @@ def finishing_value(v):
 
 
 def text_value(v):
-    # bool is a subclass of int: membership in (False, True) also matched 0/1
-    # and silently removed the first floor/section from otherwise valid lots.
+    # В Python bool является подклассом int: простая проверка также совпала бы с 0/1
+    # и незаметно удалила бы первый этаж или секцию у корректных лотов.
     if v is None or v == '' or isinstance(v, (bool, list, dict)):
         return None
     return str(v).strip()[:80] or None
@@ -1791,8 +2002,8 @@ def analyze(url):
     host = urllib.parse.urlsplit(url).hostname
     index = project_index(url) if source['kind'] == 'html' or source['kind'] == 'api' else {}
     page_project = project_name(flat, filt, index, html) if html else None
-    # MACRO already returns the exact complex title for every lot. Site titles
-    # often append developer/SEO text and must not replace that value.
+    # MACRO уже возвращает точное название ЖК. Заголовок сайта часто содержит SEO-текст
+    # и название застройщика, поэтому им нельзя заменять значение из каталога.
     project = project or page_project if source.get('schema') == 'macro' else page_project or project
     if groups and index:
         groups['labels'] = {v: index[v] for v in groups['values'] if v in index}
@@ -1815,6 +2026,12 @@ def analyze(url):
     if source.get('schema') == 'graphql' and not source.get('pagination_confirmed'):
         warnings.append('GraphQL не сообщил общее количество и пагинацию. Проверь число лотов: '
                         'источник мог вернуть только одну страницу.')
+    if source.get('kind') == 'html_api' and not source.get('pagination_confirmed'):
+        warnings.append('HTML API не сообщил общее количество и не подтвердил пагинацию. '
+                        'Сверь число лотов с каталогом перед созданием фида.')
+    if source.get('kind') in ('browser_dom', 'browser_sse', 'browser_binary') and not source.get('pagination_confirmed'):
+        warnings.append('Браузерный источник не сообщил общее количество объектов. '
+                        'Сверь число лотов с каталогом перед созданием фида.')
     if not confirmed:
         warnings.append('Страницу отдельной квартиры найти не удалось: все офферы будут вести '
                         'на введённую страницу. Директ может посчитать их дублями.')

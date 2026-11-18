@@ -11,6 +11,7 @@ if os.name == 'nt':
 import engine
 import modern
 import browser_catalog
+import html_catalog
 
 BASE = 'https://example.org'
 
@@ -225,6 +226,91 @@ class ModernFrameworkTests(unittest.TestCase):
             discovered, actual = engine.discover_browser(BASE)
         self.assertEqual(discovered['kind'], 'browser_ws')
         self.assertEqual(actual, rows())
+
+    def card_html(self, start=0, count=3):
+        # Одинаковая разметка используется для JSON+HTML, Bitrix и DOM-only сценариев.
+        return ''.join(
+            f'<article class="flat-card" data-id="{n}">'
+            f'<span class="flat-price">{10_000_000+n}</span>'
+            f'<span class="flat-area">{40.5+n}</span>'
+            '<span class="flat-rooms">2</span>'
+            f'<a href="/flat/{n}">Flat {n}</a></article>'
+            for n in range(start, start + count))
+
+    def test_html_cards_nested_in_json_post(self):
+        # Первая страница содержит две карточки, вторая — одну: частый крайний случай пагинации.
+        first = {'html': self.card_html(0, 2), 'total': 3}
+        path, records = engine.html_records_in(first)
+        self.assertEqual(path, 'html')
+        self.assertEqual(len(records), 2)
+        source = {'kind': 'html_api', 'url': BASE + '/ajax/filter.php', 'html_path': 'html',
+                  'body': {'page': 1, 'pageSize': 2}, 'encoding': 'json', 'origin': BASE}
+        pages = []
+        def fetch(url, **kwargs):
+            page = json.loads(kwargs['body'])['page']; pages.append(page)
+            payload = first if page == 1 else {'html': self.card_html(2, 1), 'total': 3}
+            return json.dumps(payload).encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            actual = engine.load_html_api(source)
+        self.assertEqual(len(actual), 3)
+        self.assertEqual(pages, [1, 2])
+        self.assertTrue(source['pagination_confirmed'])
+
+    def test_bitrix_form_ajax_html_and_empty_last_page(self):
+        # Bitrix обычно принимает форму и завершает выдачу пустым HTML-фрагментом.
+        source = {'kind': 'html_api', 'url': BASE + '/bitrix/services/main/ajax.php',
+                  'html_path': '__html__', 'body': {'page': 1}, 'encoding': 'form', 'origin': BASE}
+        pages = []
+        def fetch(url, **kwargs):
+            page = int(dict(urllib.parse.parse_qsl(kwargs['body'].decode()))['page'])
+            pages.append(page)
+            html = self.card_html(0, 3) if page == 1 else '<div class="empty">empty</div>'
+            return html.encode(), 'text/html', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            actual = engine.load_html_api(source)
+        self.assertEqual(len(actual), 3)
+        self.assertEqual(pages, [1, 2])
+
+    def test_dom_only_discovery_and_refresh(self):
+        # Проверяем и первое обнаружение, и последующее обновление сохранённого источника.
+        captured = [{'url': BASE + '/flats', 'method': 'DOM', 'frame_url': BASE + '/flats',
+                     'payload': {'__html__': self.card_html(0, 4)}}]
+        with patch.object(browser_catalog, 'capture', return_value=captured):
+            source, actual = engine.discover_browser(BASE + '/flats')
+            refreshed = engine.load_browser_dom(source)
+        self.assertEqual(source['kind'], 'browser_dom')
+        self.assertEqual(len(actual), 4)
+        self.assertEqual(len(refreshed), 4)
+
+    def test_sse_catalog_discovery_and_refresh(self):
+        # Один SSE event содержит один лот; загрузчик должен собрать полный список.
+        captured = [{'url': BASE + '/events', 'method': 'SSE',
+                     'payload': {'items': rows(n, 1), 'total': 3}} for n in range(3)]
+        self.assertEqual(browser_catalog.sse_payloads(
+            'event: lots\ndata: {"items":[{"id":1}]}\n\ndata: [DONE]\n\n'),
+            [{'items': [{'id': 1}]}])
+        with patch.object(browser_catalog, 'capture', return_value=captured):
+            source, actual = engine.discover_browser(BASE)
+            refreshed = engine.load_browser_sse(source)
+        self.assertEqual(source['kind'], 'browser_sse')
+        self.assertEqual(actual, rows())
+        self.assertEqual(refreshed, rows())
+
+    def test_messagepack_and_grpc_web_frames(self):
+        # Один payload проверяется напрямую и внутри стандартной пятибайтовой gRPC-web рамки.
+        packed = bytes.fromhex('82 a5 69 74 65 6d 73 91 83 a2 69 64 a1 31 a5 70 72 69 63 65 ce 00 98 96 80 a4 61 72 65 61 cb 40 44 40 00 00 00 00 00 a5 74 6f 74 61 6c 01')
+        payload = browser_catalog.binary_payload(packed)
+        self.assertEqual(payload['items'][0]['price'], 10_000_000)
+        framed = b'\x00' + len(packed).to_bytes(4, 'big') + packed
+        self.assertEqual(browser_catalog.binary_payload(framed), payload)
+        captured = [{'url': BASE + '/grpc/catalog.Service/Lots', 'method': 'BINARY',
+                     'payload': {'items': rows(), 'total': 3}}]
+        with patch.object(browser_catalog, 'capture', return_value=captured):
+            source, actual = engine.discover_browser(BASE)
+            refreshed = engine.load_browser_binary(source)
+        self.assertEqual(source['kind'], 'browser_binary')
+        self.assertEqual(actual, rows())
+        self.assertEqual(refreshed, rows())
 
     def graphql_script(self, variables=None, query=None):
         body = {'query': query or 'query Lots($limit:Int!,$offset:Int!){lots{items{id price area url} totalCount}}',
