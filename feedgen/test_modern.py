@@ -61,6 +61,16 @@ class ModernFrameworkTests(unittest.TestCase):
                    '1', 10000000, 40.5, '2', 11000000, 41.5, '3', 12000000, 42.5]
         self.assertEqual(modern.unflatten_nuxt(wrapped)['lots'][0]['price'], 10000000)
 
+    def test_nuxt2_direct_and_iife_payloads(self):
+        direct = '<script>window.__NUXT__={data:[{lots:' + json.dumps(rows()) + '}]};</script>'
+        self.assertEqual(engine.html_candidates(direct)[0], rows())
+        iife = ('<script>window.__NUXT__=(function(a,b){return {data:[{lots:['
+                '{id:a,price:10000000,area:40,rooms:b,url:"https://example.org/flat/1"},'
+                '{id:"2",price:11000000,area:41,rooms:b,url:"https://example.org/flat/2"}]}]}'
+                '}("1",2));</script>')
+        payloads = modern.nuxt2_payloads(iife)
+        self.assertEqual(payloads[0]['data'][0]['lots'][0]['id'], '1')
+
     def test_partial_nuxt_hydration_is_not_accepted_as_full_catalog(self):
         values = flatten_nuxt({'data': {'itemList': rows(0, 3),
                                         'pagination': {'haveItem': True, 'page': 2}}})
@@ -155,6 +165,66 @@ class ModernFrameworkTests(unittest.TestCase):
             actual = engine.load_api(source)
         self.assertEqual(len(actual), 150)
         self.assertEqual(offsets, [0, 100])
+
+    def test_captured_request_body_formats(self):
+        class Request:
+            def __init__(self, content_type, data):
+                self.headers = {'content-type': content_type}
+                self.post_data = data
+        self.assertEqual(browser_catalog.parse_request_body(Request(
+            'application/x-www-form-urlencoded', 'offset=0&tag=a&tag=b')),
+            ('form', {'offset': 0, 'tag': ['a', 'b']}))
+        self.assertEqual(browser_catalog.parse_request_body(Request(
+            'application/graphql', 'query Lots { lots { id } }')),
+            ('graphql', 'query Lots { lots { id } }'))
+        raw = ('--abc\r\nContent-Disposition: form-data; name="page"\r\n\r\n1\r\n--abc--\r\n')
+        self.assertEqual(browser_catalog.parse_request_body(Request(
+            'multipart/form-data; boundary=abc', raw)), ('multipart', {'page': 1}))
+
+    def test_form_post_pagination_and_refresh(self):
+        source = {'kind': 'post_api', 'url': BASE + '/search', 'path': 'items',
+                  'body': {'offset': 0, 'limit': 2}, 'encoding': 'form', 'origin': BASE}
+        offsets = []
+        def fetch(url, **kwargs):
+            data = dict(urllib.parse.parse_qsl(kwargs['body'].decode()))
+            offsets.append(int(data['offset']))
+            offset = offsets[-1]
+            value = {'items': rows(offset, min(2, 3 - offset)), 'total': 3}
+            self.assertIn('application/x-www-form-urlencoded', kwargs['headers']['Content-Type'])
+            return json.dumps(value).encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            self.assertEqual(engine.load_post_api(source), rows())
+        self.assertEqual(offsets, [0, 2])
+
+    def test_persisted_and_batched_graphql_post(self):
+        persisted = {'operationName': 'Lots', 'variables': {'offset': 0, 'limit': 2},
+                     'extensions': {'persistedQuery': {'version': 1, 'sha256Hash': 'a' * 64}}}
+        source = {'kind': 'post_api', 'url': BASE + '/graphql', 'path': '[0].data.lots.items',
+                  'body': [persisted], 'encoding': 'json', 'origin': BASE}
+        calls = []
+        def fetch(url, **kwargs):
+            body = json.loads(kwargs['body'])
+            offset = body[0]['variables']['offset']; calls.append(offset)
+            return json.dumps([{'data': {'lots': {'items': rows(offset, min(2, 3-offset)),
+                                                   'totalCount': 3}}}]).encode(), 'application/json', url
+        with patch.object(engine, 'fetch', side_effect=fetch):
+            self.assertEqual(engine.load_post_api(source), rows())
+        self.assertEqual(calls, [0, 2])
+
+    def test_socketio_frames_and_browser_ws_refresh(self):
+        frame = '42["lots",{"items":' + json.dumps(rows()) + ',"total":3}]'
+        self.assertEqual(browser_catalog.websocket_payload(frame)['items'], rows())
+        captured = [{'url': 'wss://example.org/socket.io/?sid=one', 'method': 'WS',
+                     'payload': {'items': rows(n, 1), 'total': 3}} for n in range(3)]
+        source = {'kind': 'browser_ws', 'page_url': BASE, 'url': captured[0]['url'],
+                  'ws_route': 'wss://example.org/socket.io/', 'path': 'items'}
+        with patch.object(browser_catalog, 'capture', return_value=captured):
+            self.assertEqual(engine.load_browser_ws(source), rows())
+        self.assertTrue(source['pagination_confirmed'])
+        with patch.object(browser_catalog, 'capture', return_value=captured):
+            discovered, actual = engine.discover_browser(BASE)
+        self.assertEqual(discovered['kind'], 'browser_ws')
+        self.assertEqual(actual, rows())
 
     def graphql_script(self, variables=None, query=None):
         body = {'query': query or 'query Lots($limit:Int!,$offset:Int!){lots{items{id price area url} totalCount}}',

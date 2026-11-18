@@ -497,7 +497,7 @@ def _post_paging(body, received):
             return
         if isinstance(value, dict):
             for key, item in value.items():
-                if (re.search(r'^(?:limit|first|pageSize|perPage|take)$', str(key), re.I)
+                if (re.search(r'(?:^|\[)(?:limit|first|pageSize|perPage|take)\]?$', str(key), re.I)
                         and type(item) is int and item > 0):
                     size = item
                     return
@@ -521,21 +521,45 @@ def _post_paging(body, received):
             return any(advance(item, pattern, step, depth + 1)
                        for item in value[:20] if isinstance(item, (dict, list)))
         return False
-    changed = advance(body, r'^(?:offset|skip|from)$', received)
+    changed = advance(body, r'(?:^|\[)(?:offset|skip|from)\]?$', received)
     if not changed:
-        changed = advance(body, r'^(?:page|pageNumber|currentPage)$', 1)
+        changed = advance(body, r'(?:^|\[)(?:page|pageNumber|currentPage)\]?$', 1)
     return changed, size
 
 
+def encode_post_body(body, encoding='json'):
+    """Encode a captured read-only request without preserving cookies or credentials."""
+    if encoding == 'json':
+        return json.dumps(body, ensure_ascii=False).encode(), 'application/json'
+    if encoding == 'form':
+        return urllib.parse.urlencode(body, doseq=True).encode(), 'application/x-www-form-urlencoded'
+    if encoding == 'graphql' and isinstance(body, str):
+        return body.encode(), 'application/graphql'
+    if encoding == 'multipart' and isinstance(body, dict):
+        boundary = '----feedgen-public-catalog'
+        chunks = []
+        for key, values in body.items():
+            for value in values if isinstance(values, list) else [values]:
+                chunks.extend([f'--{boundary}\r\n'.encode(),
+                               f'Content-Disposition: form-data; name="{key}"\r\n\r\n'.encode(),
+                               str(value).encode(), b'\r\n'])
+        chunks.append(f'--{boundary}--\r\n'.encode())
+        return b''.join(chunks), 'multipart/form-data; boundary=' + boundary
+    raise catalogs.CatalogError('Неподдерживаемый формат тела POST-запроса')
+
+
 def load_post_api(source, first=None):
-    """Replay a public JSON POST search and verify conventional body pagination."""
+    """Replay a captured public POST search and verify conventional body pagination."""
     body = json.loads(json.dumps(source['body']))
     records, signatures, expected = [], set(), None
     try:
         for _ in range(100):
+            encoded, content_type = encode_post_body(body, source.get('encoding', 'json'))
+            headers = {'Content-Type': content_type}
+            if source.get('origin'):
+                headers['Origin'] = source['origin']
             payload = first if first is not None else json.loads(text_of(fetch(
-                source['url'], body=json.dumps(body).encode(), accept='application/json',
-                headers={'Content-Type': 'application/json', 'Origin': source['origin']})[0]))
+                source['url'], body=encoded, accept='application/json', headers=headers)[0]))
             first = None
             part = catalogs.collection(dig(payload, source['path']))
             signature = hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()
@@ -648,6 +672,32 @@ def api_source(url, payload, page_url, html):
     return source
 
 
+def websocket_records_in(payload):
+    """Find even single-record lists; WebSocket catalogs often stream one lot per frame."""
+    best = (None, [])
+    def visit(value, path='', depth=0):
+        nonlocal best
+        if depth > 10:
+            return
+        if isinstance(value, list):
+            rows = [item for item in value if isinstance(item, dict)]
+            if rows and len(rows) == len(value):
+                keys = {str(key).lower() for row in rows for key in row}
+                price = any('price' in key or 'cost' in key for key in keys)
+                area = any(key in ('area', 'square', 'total_area', 'area_total') for key in keys)
+                identity = any(key in ('id', 'rooms', 'room', 'floor', 'number', 'flat_id',
+                                       'apartment_id', 'unit_id') for key in keys)
+                if price and area and identity and len(rows) > len(best[1]):
+                    best = (path, rows)
+            for index, item in enumerate(value[:20]):
+                visit(item, f'{path}[{index}]', depth + 1)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                visit(item, f'{path}.{key}' if path else key, depth + 1)
+    visit(payload)
+    return best
+
+
 def discover_browser(page_url):
     """Use a browser to reveal a public endpoint, then verify it by direct replay."""
     try:
@@ -660,9 +710,17 @@ def discover_browser(page_url):
     candidates = []
     for item in responses:
         source = api_source(item['url'], item['payload'], page_url, '')
+        if not source and item.get('method') == 'WS':
+            path, records = websocket_records_in(item['payload'])
+            if records:
+                source = {'kind': 'api', 'url': item['url'], 'path': path}
         if not source:
             continue
-        if item.get('method') == 'POST':
+        if item.get('method') == 'WS':
+            parts = urllib.parse.urlsplit(item['url'])
+            source.update(kind='browser_ws', page_url=page_url,
+                          ws_route=urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', '')))
+        elif item.get('method') == 'POST':
             body = item.get('body')
             query_text = body.get('query') if isinstance(body, dict) else None
             if isinstance(query_text, str):
@@ -672,6 +730,7 @@ def discover_browser(page_url):
             else:
                 parts = urllib.parse.urlsplit(page_url)
                 source.update(kind='post_api', body=body,
+                              encoding=item.get('encoding') or 'json',
                               origin=urllib.parse.urlunsplit((parts.scheme, parts.netloc, '', '', '')))
         try:
             sample = catalogs.collection(dig(item['payload'], source['path']))[:20]
@@ -682,9 +741,10 @@ def discover_browser(page_url):
             has_price = any('price' in key or 'cost' in key for key in keys)
             has_area = any(key in ('area', 'square', 'total_area', 'area_total') for key in keys)
             has_identity = any(key in ('rooms', 'room', 'floor', 'flat_id', 'apartment_id',
-                                       'unit_id', 'number') for key in keys)
+                                       'unit_id', 'number', 'id') for key in keys)
             return has_price and has_area and has_identity
-        if not sample or sum(property_row(row) for row in sample) < max(2, len(sample) // 2):
+        minimum = 1 if item.get('method') == 'WS' else max(2, len(sample) // 2)
+        if not sample or sum(property_row(row) for row in sample) < minimum:
             continue
         if source['kind'] == 'api':
             parts = urllib.parse.urlsplit(source['url'])
@@ -707,6 +767,8 @@ def discover_browser(page_url):
                 records = load_graphql(source)
             elif source['kind'] == 'post_api':
                 records = load_post_api(source)
+            elif source['kind'] == 'browser_ws':
+                records = load_browser_ws(source, responses)
             else:
                 records = load_api(source)
         except (FeedError, OSError, http_errors()):
@@ -716,6 +778,38 @@ def discover_browser(page_url):
         if priority and records:
             return source, records
     return best
+
+
+def load_browser_ws(source, captured=None):
+    """Refresh a browser-only public WebSocket catalog and combine its data frames."""
+    responses = captured if captured is not None else browser_catalog.capture(source['page_url'])
+    records, seen, expected = [], set(), None
+    for item in responses:
+        if item.get('method') != 'WS':
+            continue
+        parts = urllib.parse.urlsplit(item['url'])
+        route = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+        if route != source['ws_route']:
+            continue
+        try:
+            part = catalogs.collection(dig(item['payload'], source['path']))
+        except (KeyError, TypeError, ValueError):
+            continue
+        total, _ = graphql_meta(item['payload'])
+        expected = total if total is not None else expected
+        for row in part:
+            signature = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+            if signature not in seen:
+                seen.add(signature)
+                records.append(row)
+    if not records:
+        raise FeedError('WebSocket-каталог больше не вернул список объектов')
+    if expected is not None and len(records) != expected:
+        raise FeedError(f'WebSocket-каталог отдал {len(records)} из {expected} объектов')
+    if len(records) > MAX_LOTS:
+        raise FeedError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+    source['pagination_confirmed'] = expected is not None
+    return catalogs.normalize(records, source)
 
 
 # ─── Источники с особым API (GraphQL и т. п.) ───────────────────────────────
@@ -931,6 +1025,8 @@ def load_records(spec):
         return load_graphql(source)
     if source['kind'] == 'post_api':
         return load_post_api(source)
+    if source['kind'] == 'browser_ws':
+        return load_browser_ws(source)
     if source['kind'] == 'macro':
         return load_macro(source)
     if source['kind'] == 'profitbase':

@@ -68,9 +68,130 @@ def unflatten_nuxt(values):
     return resolve(0)
 
 
-def embedded_payloads(html):
-    """Decoded hydration payloads from Next Pages Router and Nuxt 3/4."""
+class _JSLiteral:
+    """Small non-evaluating parser for the literal subset emitted by Nuxt 2."""
+    def __init__(self, text, env=None):
+        self.text, self.pos, self.env = text, 0, env or {}
+
+    def ws(self):
+        while self.pos < len(self.text) and self.text[self.pos].isspace():
+            self.pos += 1
+
+    def value(self, depth=0):
+        if depth > 80:
+            raise ValueError('deep literal')
+        self.ws()
+        if self.pos >= len(self.text):
+            raise ValueError('missing literal')
+        char = self.text[self.pos]
+        if char in "'\"":
+            return self.string()
+        if char == '{':
+            return self.object(depth + 1)
+        if char == '[':
+            return self.array(depth + 1)
+        number = re.match(r'-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', self.text[self.pos:])
+        if number:
+            token = number.group(0); self.pos += len(token)
+            return float(token) if any(c in token for c in '.eE') else int(token)
+        ident = re.match(r'[A-Za-z_$][\w$]*', self.text[self.pos:])
+        if not ident:
+            raise ValueError('unsupported JavaScript')
+        token = ident.group(0); self.pos += len(token)
+        if token in self.env:
+            return self.env[token]
+        if token in ('null', 'undefined', 'NaN'):
+            return None
+        if token in ('true', 'false'):
+            return token == 'true'
+        raise ValueError('unknown identifier')
+
+    def string(self):
+        quote = self.text[self.pos]; self.pos += 1; out = []
+        escapes = {'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f': '\f'}
+        while self.pos < len(self.text):
+            char = self.text[self.pos]; self.pos += 1
+            if char == quote:
+                return ''.join(out)
+            if char != '\\':
+                out.append(char); continue
+            if self.pos >= len(self.text):
+                break
+            char = self.text[self.pos]; self.pos += 1
+            if char == 'u':
+                code = self.text[self.pos:self.pos + 4]
+                if not re.fullmatch(r'[0-9a-fA-F]{4}', code): raise ValueError('bad escape')
+                self.pos += 4; out.append(chr(int(code, 16)))
+            else:
+                out.append(escapes.get(char, char))
+        raise ValueError('unterminated string')
+
+    def array(self, depth):
+        self.pos += 1; result = []; self.ws()
+        while self.pos < len(self.text) and self.text[self.pos] != ']':
+            result.append(self.value(depth)); self.ws()
+            if self.text[self.pos:self.pos + 1] != ',': break
+            self.pos += 1; self.ws()
+        if self.text[self.pos:self.pos + 1] != ']': raise ValueError('array')
+        self.pos += 1; return result
+
+    def object(self, depth):
+        self.pos += 1; result = {}; self.ws()
+        while self.pos < len(self.text) and self.text[self.pos] != '}':
+            if self.text[self.pos] in "'\"": key = self.string()
+            else:
+                match = re.match(r'[A-Za-z_$][\w$]*', self.text[self.pos:])
+                if not match: raise ValueError('object key')
+                key = match.group(0); self.pos += len(key)
+            self.ws()
+            if self.text[self.pos:self.pos + 1] != ':': raise ValueError('colon')
+            self.pos += 1; result[key] = self.value(depth); self.ws()
+            if self.text[self.pos:self.pos + 1] != ',': break
+            self.pos += 1; self.ws()
+        if self.text[self.pos:self.pos + 1] != '}': raise ValueError('object')
+        self.pos += 1; return result
+
+
+def nuxt2_payloads(html):
+    """Parse direct and standard IIFE window.__NUXT__ assignments without eval."""
     result = []
+    for match in re.finditer(r'window\.__NUXT__\s*=\s*', html):
+        tail = html[match.end():match.end() + 2_000_000]
+        try:
+            direct = _JSLiteral(tail)
+            result.append(direct.value())
+            continue
+        except ValueError:
+            pass
+        iife = re.match(r'\(function\s*\(([^)]*)\)\s*\{\s*return\s+', tail)
+        if not iife:
+            continue
+        start = iife.end()
+        try:
+            params = [p.strip() for p in iife.group(1).split(',') if p.strip()]
+            function_open = tail.find('{', iife.start())
+            function_block = _balanced(tail, function_open, '{', '}')
+            if not function_block:
+                continue
+            closing = function_open + len(function_block) - 1
+            open_pos = closing + 1
+            if tail[open_pos:open_pos + 1] != '(':
+                continue
+            call = _balanced(tail, open_pos)
+            if not call:
+                continue
+            args_parser = _JSLiteral('[' + call[1:-1] + ']')
+            args = args_parser.array(0)
+            env = dict(zip(params, args))
+            result.append(_JSLiteral(tail[start:closing], env).value())
+        except (ValueError, IndexError):
+            continue
+    return result
+
+
+def embedded_payloads(html):
+    """Decoded hydration payloads from Next Pages Router and Nuxt 2/3/4."""
+    result = nuxt2_payloads(html)
     for content in _scripts(html, '__NEXT_DATA__'):
         try:
             result.append(json.loads(content))
