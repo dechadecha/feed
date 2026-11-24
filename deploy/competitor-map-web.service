@@ -1,0 +1,13 @@
+[Unit]
+Description=Карта проектов (web)
+After=network.target
+[Service]
+User=competitor-map
+WorkingDirectory=/opt/feed-platform/map
+EnvironmentFile=/etc/feed-platform/map.env
+ExecStart=/opt/feed-platform/map/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8090
+Restart=always
+RestartSec=30
+MemoryMax=200M
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,183 @@
+"""Загрузка проектов рынка из файла и сопоставление с участками канала.
+
+Запуск: python -m app.cian_import seed/cian_moscow.json
+Сам ЦИАН сервис не трогает: файл собирается отдельно, поэтому сервис остаётся без прокси.
+Повторный запуск обновляет те же объекты.
+"""
+import json
+import logging
+import math
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import db
+from .developers import resolve
+from .geocode import same_ordinal
+from .normalize import STAGES, developer_name, main_house, name_key, plot_key, split_address
+
+log = logging.getLogger("cian_import")
+NEAR_METERS = 200
+
+
+def distance(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> float:
+    dy = (a_lat - b_lat) * 111_320
+    dx = (a_lon - b_lon) * 111_320 * math.cos(math.radians(a_lat))
+    return math.hypot(dx, dy)
+
+
+def short_address(item: dict) -> str | None:
+    if item.get("street") and item.get("house"):
+        return f"{item['street']}, {item['house']}"
+    return None
+
+
+def same_house(item: dict, plot) -> bool:
+    """«Вавилова ул., 64» и «Вавилова, 64/1»: та же улица и тот же первый номер дома."""
+    if not item.get("street") or not item.get("house"):
+        return False
+    street, house = split_address(plot["zu_name"])
+    words = re.findall(r"[а-яё]{4,}", street.lower().replace("ё", "е"))
+    theirs = item["street"].lower().replace("ё", "е")
+    return (bool(words) and max(words, key=len)[:-2] in theirs and same_ordinal(street, theirs)
+            and main_house(house) == main_house(item["house"]) != "")
+
+
+def find_match(conn, item: dict, plots: list) -> tuple:
+    """Возвращает участок и причину. Близость без того же застройщика совпадением не считаем."""
+    keys = [("адрес", plot_key(short_address(item)))] if short_address(item) else []
+    keys.append(("название", f"name:{name_key(item['name'])}"))
+    for reason, key in keys:
+        row = conn.execute(
+            "SELECT p.* FROM plots p JOIN aliases a ON a.plot_id = p.id WHERE a.key = ?", (key,)
+        ).fetchone()
+        if row:
+            return row, reason
+    target = name_key(item["name"])
+    for plot in plots:
+        if plot["object_name"] and name_key(plot["object_name"]) == target:
+            return plot, "название"
+    if item.get("lat") is None:
+        return None, None
+    developer = resolve(item.get("developer"))[0]
+    near = [p for p in plots if p["lat"] is not None
+            and distance(item["lat"], item["lon"], p["lat"], p["lon"]) <= NEAR_METERS]
+    same = [p for p in near if developer and resolve(p["developer"])[0] == developer]
+    if same:
+        return same[0], "рядом и тот же застройщик"
+    house = [p for p in near if same_house(item, p)]
+    if house:
+        return house[0], "тот же дом"
+    return None, near
+
+
+def market(item: dict) -> str:
+    """«На ЦИАН, Яндексе: строится, сдача IV кв. 2027». Старые выгрузки без источников — как раньше."""
+    where = item.get("sources") or "ЦИАН"
+    return f"На площадках ({where}): {item['status']}"
+
+
+def apply_match(conn, row, item: dict, keys: list[str]) -> None:
+    fields = json.loads(row["fields"])
+    fields["market"] = market(item)
+    if item.get("url") and not fields.get("cian_url") and "cian.ru" in item["url"]:   # прошлые ссылки не затираем
+        fields["cian_url"] = item["url"]
+    if item.get("deadline"):
+        fields["deadline"] = item["deadline"]
+    if item.get("price"):
+        fields["price"] = item["price"]
+    types = set(json.loads(row["types"])) | set(item["types"])
+    types -= {"land"}
+    if types & {"flats", "apartments", "offices", "retail"}:
+        types -= {"other_commercial"}
+    # стадию меняем только по известному сроку: сдан — «сдан», строится — не ниже «продаж».
+    # ЖК без срока (done=True как «не добавлять») стадию участка не трогает.
+    if item.get("built"):
+        stage = "commissioned"
+    elif item["done"]:
+        stage = row["stage"]
+    else:
+        stage = max(row["stage"], "sales", key=STAGES.index)
+    conn.execute(
+        """UPDATE plots SET object_name = coalesce(object_name, ?), name_status = 'named',
+               developer = coalesce(developer, ?), fields = ?, types = ?, stage = ? WHERE id = ?""",
+        (item["name"], item.get("developer"), json.dumps(fields, ensure_ascii=False),
+         json.dumps(sorted(types)), stage, row["id"]),
+    )
+    if item.get("lat") is not None and row["precision"] != "manual":
+        conn.execute("UPDATE plots SET lat = ?, lon = ?, precision = 'cian' WHERE id = ?",
+                     (item["lat"], item["lon"], row["id"]))
+    for key in keys:
+        conn.execute("INSERT OR IGNORE INTO aliases VALUES (?, ?)", (key, row["id"]))
+
+
+def insert_object(conn, item: dict, keys: list[str]) -> None:
+    today = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    fields = {"market": market(item)}
+    if item.get("url") and "cian.ru" in item["url"]:
+        fields["cian_url"] = item["url"]
+    for name in ("deadline", "price"):
+        if item.get(name):
+            fields[name] = item[name]
+    plot_id = conn.execute(
+        """INSERT INTO plots (key, zu_name, object_name, name_status, developer, address, district, lat, lon,
+                              precision, types, stage, fields, summary, source, verified, first_seen, last_seen)
+           VALUES (?, ?, ?, 'named', ?, ?, ?, ?, ?, 'cian', ?, ?, ?, ?, 'cian', 1, ?, ?)""",
+        (f"cian-{item['id']}", short_address(item) or item["name"], item["name"], item.get("developer"),
+         item.get("address"), item.get("district"), item["lat"], item["lon"], json.dumps(item["types"]),
+         "commissioned" if item.get("built") else "sales", json.dumps(fields, ensure_ascii=False), item["status"], today, today),
+    ).lastrowid
+    for key in keys:
+        conn.execute("INSERT OR IGNORE INTO aliases VALUES (?, ?)", (key, plot_id))
+
+
+def run(conn, items: list[dict]) -> dict:
+    result = {"matched": 0, "added": 0, "no_coords": 0, "skipped_done": 0, "review": []}
+    for item in items:
+        item["developer"] = developer_name(item.get("developer"))
+        plots = conn.execute("SELECT * FROM plots WHERE source != 'cian' OR verified = 0").fetchall()
+        keys = [f"name:{name_key(item['name'])}"]
+        if short_address(item):
+            keys.append(plot_key(short_address(item)))
+        # тот же ЖК мог прийти из прошлой выгрузки ЦИАН под тем же ID
+        row = conn.execute("SELECT * FROM plots WHERE key = ?", (f"cian-{item['id']}",)).fetchone()
+        reason = "тот же ID ЦИАН"
+        if row is None:
+            row, reason = find_match(conn, item, plots)
+        if row is not None:
+            if row["source"] == "cian" or not row["verified"]:
+                apply_match(conn, row, item, keys)
+            result["matched"] += 1
+            log.info("совпало (%s): %s -> %s", reason, item["name"], row["zu_name"])
+            continue
+        if item["done"]:
+            result["skipped_done"] += 1
+        elif item.get("lat") is None:
+            result["no_coords"] += 1
+        else:
+            insert_object(conn, item, keys)
+            result["added"] += 1
+            for plot in reason or []:
+                result["review"].append(f"{item['name']} ({item.get('developer')}) рядом с {plot['zu_name']} "
+                                         f"({plot['developer']})")
+    conn.commit()
+    return result
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    items = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    conn = db.connect()
+    try:
+        result = run(conn, items)
+    finally:
+        conn.close()
+    review = result.pop("review")
+    print(result)
+    print(f"рядом, но без склейки: {len(review)}")
+    print("\n".join(f"- {line}" for line in review))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+[Unit]
+Description=Данные парсера для карты раз в сутки
+[Timer]
+OnCalendar=*-*-* 06:30:00
+RandomizedDelaySec=10min
+Persistent=true
+[Install]
+WantedBy=timers.target

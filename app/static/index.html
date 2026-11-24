@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Карта проектов</title>
+  <script>
+    // До загрузки стилей, чтобы страница не мигала светлой темой.
+    (function () {
+      var saved = null;
+      // общий выбор темы портала (sm-theme), старый ключ карты — на случай отдельного запуска
+      try { saved = localStorage.getItem("sm-theme") || localStorage.getItem("theme"); } catch (e) {}
+      if (window.self !== window.top) document.documentElement.classList.add("embedded");
+      var dark = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.dataset.theme = saved || (dark ? "dark" : "light");
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@700&family=Manrope:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="static/vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="static/style.css?v=6">
+</head>
+<body>
+  <header class="top">
+    <h1>Карта проектов</h1>
+    <div class="filters">
+      <input id="search" type="search" placeholder="Улица, район, застройщик, название" aria-label="Поиск">
+      <div class="dropdown" id="developers-filter"></div>
+      <div class="dropdown" id="objects-filter"></div>
+      <div class="dropdown" id="types-filter"></div>
+      <div class="dropdown" id="stages-filter"></div>
+      <label class="check" title="Записи, которые ещё никто не подтвердил вручную"><input type="checkbox" id="only-review"> Только непроверенные</label>
+    </div>
+    <p class="counter" id="counter" aria-live="polite"></p>
+    <button type="button" class="btn" id="theme-toggle"></button>
+  </header>
+
+  <main>
+    <section class="map-wrap">
+      <div id="map"></div>
+      <aside class="panel" id="panel" hidden></aside>
+      <div class="legend" id="legend"></div>
+    </section>
+
+    <section class="list">
+      <table>
+        <thead>
+          <tr id="sort-row">
+            <th data-sort="name">Объект</th>
+            <th data-sort="developer">Застройщик</th>
+            <th data-sort="district">Район</th>
+            <th data-sort="types">Тип</th>
+            <th data-sort="stage">Стадия</th>
+            <th data-sort="last_seen">Обновлено</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty" id="empty" hidden>Ничего не нашлось. Попробуй убрать часть фильтров.</p>
+    </section>
+  </main>
+
+  <script src="static/vendor/maplibre-gl.js"></script>
+  <script src="static/vendor/supercluster.min.js"></script>
+  <script src="static/app.js?v=6"></script>
+</body>
+</html>
