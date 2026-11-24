@@ -34,6 +34,8 @@ chown -R competitor-map: /opt/feed-platform/map
 cp /opt/feed-platform/map/deploy/*.service /opt/feed-platform/map/deploy/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now competitor-map-web competitor-map-collector competitor-map-backup.timer competitor-map-market.timer
+# Только если в /etc/feed-platform/map.env заполнен PARSER_SHEET_ID:
+systemctl enable --now competitor-map-parser.timer
 ```
 
 ## Проекты рынка: ЦИАН, Яндекс, Авито
