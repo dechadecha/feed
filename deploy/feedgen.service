@@ -1,0 +1,18 @@
+[Unit]
+Description=Feed Platform feed generator
+After=network-online.target
+
+[Service]
+User=feedgen
+EnvironmentFile=/etc/feed-platform/feedgen.env
+ExecStart=/opt/feed-platform/tools/feedgen/venv/bin/python /opt/feed-platform/tools/feedgen/app.py
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=900M
+ReadWritePaths=/opt/feed-platform/tools/feedgen/data /opt/feed-platform/tools/feedgen/public
+
+[Install]
+WantedBy=multi-user.target

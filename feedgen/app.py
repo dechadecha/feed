@@ -26,16 +26,40 @@ PUBLIC_URL_IP = os.environ.get('FEEDGEN_PUBLIC_URL_IP', '').rstrip('/')   # та
 JOBS = os.path.join(DATA, 'jobs')
 ENGINE = os.path.join(HERE, 'engine.py')
 SLUG = re.compile(r'^[a-z0-9\-]{1,60}$')
+INCIDENTS = os.path.join(DATA, 'incidents.jsonl')
+INCIDENT_LOCK = threading.Lock()
 
 
-def start(args):
+def add_incident(kind, what, user_id='', detail='', slug=''):
+    """Отдельный журнал генератора: не смешиваем технические сбои с общим журналом портала."""
+    item = {'at': int(time.time()), 'kind': kind, 'what': str(what)[:300],
+            'detail': str(detail)[:2000], 'user_id': str(user_id), 'slug': str(slug)[:60]}
+    os.makedirs(DATA, exist_ok=True)
+    with INCIDENT_LOCK:
+        with open(INCIDENTS, 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps(item, ensure_ascii=False) + '\n')
+
+
+def start(args, meta=None):
     """Запускаем задачу в фоне; статус — файлы <id>.log и <id>.json."""
     os.makedirs(JOBS, exist_ok=True)
     job = uuid.uuid4().hex
     logf = open(os.path.join(JOBS, job + '.log'), 'w')
     out = os.path.join(JOBS, job + '.json')
     proc = subprocess.Popen([sys.executable, ENGINE, *args, out], stdout=logf, stderr=logf)
-    threading.Thread(target=proc.wait, daemon=True).start()
+    def finish():
+        proc.wait()
+        if not meta or not os.path.exists(out):
+            return
+        try:
+            with open(out, encoding='utf-8') as fh:
+                result = json.load(fh)
+            if not result.get('ok'):
+                add_incident('feed_error', meta.get('what') or 'Ошибка создания фида',
+                             meta.get('user_id'), result.get('error'), meta.get('slug'))
+        except (OSError, ValueError):
+            pass
+    threading.Thread(target=finish, daemon=True).start()
     return job
 
 
@@ -154,7 +178,8 @@ def feeds(user=None):
         status = s.get('status') or {}
         files = status.get('files') or [{'fmt': 'yml', 'file': 'feed.xml', 'label': 'Директ: YML',
                                          'count': status.get('count')}]
-        out.append({'slug': s['slug'], 'name': s['name'], 'page': s['page'], 'status': status, 'brand_for': s.get('brand_for') or [],
+        out.append({'slug': s['slug'], 'name': s['name'], 'page': s['page'], 'status': status,
+                    'source_info': s.get('source_info') or {}, 'brand_for': s.get('brand_for') or [],
                     'owner': s.get('owner') or '', 'project': s.get('project') or '', 'mine': bool(user and can_edit(user, s)),
                     'files': [{**f, 'url': f'{PUBLIC_URL}/{s["slug"]}/{f["file"]}',
                                'url_ip': f'{PUBLIC_URL_IP}/{s["slug"]}/{f["file"]}' if PUBLIC_URL_IP else '',
@@ -211,6 +236,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/feeds':
             return self.send(200, feeds(user) + [f for f in external() if user['role'] == 'admin' or f['slug'] in user['grants']
                                                    or 'p:' + f['project'] in user['grants']])
+        if path == '/api/incidents':
+            if user['role'] != 'admin':
+                return self.send(403, {'error': 'только для суперадмина'})
+            items = []
+            if os.path.exists(INCIDENTS):
+                with open(INCIDENTS, encoding='utf-8') as fh:
+                    for line in fh:
+                        try: items.append(json.loads(line))
+                        except ValueError: pass
+            return self.send(200, list(reversed(items[-500:])))
         m = re.fullmatch(r'/api/job/(\w+)', path)
         if m:
             state = job_state(m.group(1))
@@ -359,7 +394,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(opts, 'w', encoding='utf-8') as fh:
                 json.dump({**{k: body.get(k) for k in ('name', 'group', 'outputs', 'csv', 'params', 'ids', 'kinds', 'url_template')},
                            'owner': user['id'], 'project': project['id']}, fh, ensure_ascii=False)
-            return self.send(200, {'job': start(['create', draft, opts])})
+            return self.send(200, {'job': start(['create', draft, opts],
+                {'what': 'Ошибка создания фида', 'user_id': user['id']})})
 
         if path == '/api/match':
             os.makedirs(JOBS, exist_ok=True)
@@ -368,7 +404,7 @@ class Handler(BaseHTTPRequestHandler):
                 json.dump({k: body.get(k) for k in ('draft', 'name', 'city')}, fh, ensure_ascii=False)
             return self.send(200, {'job': start(['match', opts])})
 
-        m = re.fullmatch(r'/api/feeds/([a-z0-9\-]+)/(refresh|delete|move)', path)
+        m = re.fullmatch(r'/api/feeds/([a-z0-9\-]+)/(refresh|approve|delete|move)', path)
         if m and SLUG.match(m.group(1)):
             slug, action = m.groups()
             spec = os.path.join(DATA, 'feeds', slug + '.json')
@@ -390,7 +426,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': True})
             if action == 'refresh':
                 return self.send(200, {'job': start(['refresh', slug])})
+            if action == 'approve':
+                pending = os.path.join(DATA, 'pending', slug + '.json')
+                if not os.path.exists(pending):
+                    return self.send(409, {'error': 'Нет изменений, ожидающих подтверждения'})
+                return self.send(200, {'job': start(['approve', slug])})
             os.remove(spec)
+            pending = os.path.join(DATA, 'pending', slug + '.json')
+            if os.path.exists(pending):
+                os.remove(pending)
             shutil.rmtree(os.path.join(PUBLIC_DIR, slug), ignore_errors=True)
             return self.send(200, {'ok': True})
         self.send(404, {'error': 'нет такого адреса'})

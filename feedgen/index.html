@@ -71,6 +71,8 @@ details.project .card.feed{margin:0 0 12px;background:var(--bg)}
 .proj-row select{flex:1 1 240px}
 .step{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:0 0 8px}
 .move{font-size:13px;padding:6px 10px;flex:0 1 200px!important}
+.source-info{padding:12px;margin:10px 0 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px}
+.source-info p{margin:3px 0}.source-info code{overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -95,6 +97,7 @@ details.project .card.feed{margin:0 0 12px;background:var(--bg)}
 
   <div class="card" id="preview" hidden>
     <h2 style="margin-top:0" id="found"></h2>
+    <div id="sourceInfo"></div>
     <div id="warnings"></div>
     <label for="name">Название ЖК</label>
     <input id="name" maxlength="60" style="width:100%">
@@ -169,14 +172,24 @@ function busy(text) {
   if (text) $('error').hidden = true;
 }
 
-function fail(e) {
+function fail(e, report = true) {
   busy('');
-  if (window.smReport) smReport(e && e.message || String(e), 'генератор фидов');   // в журнал портала
+  if (report && window.smReport) smReport(e && e.message || String(e), 'генератор фидов');
   $('error').textContent = e.message;
   $('error').hidden = false;
 }
 
 const money = v => v ? Math.round(v).toLocaleString('ru-RU') + ' ₽' : '—';
+
+function sourceInfo(info) {
+  if (!info || !info.technology) return el('span');
+  const box = el('div', {className: 'source-info'},
+    el('p', {}, el('strong', {textContent: 'Источник: '}), info.technology),
+    el('p', {}, el('strong', {textContent: 'Найдено: '}), `${info.count ?? 0} лотов из ${info.records ?? info.count ?? 0} записей`),
+    el('p', {}, el('strong', {textContent: 'Полнота: '}), info.completeness_label || 'не определена'));
+  if (info.address) box.append(el('p', {}, el('strong', {textContent: 'Адрес технологии: '}), el('code', {textContent: info.address})));
+  return box;
+}
 
 function cell(tr, value, href) {
   const td = tr.insertCell();
@@ -215,6 +228,7 @@ function showPreview(r) {
   const kinds = r.kinds || {flat: r.count};
   const onlyFlats = Object.keys(kinds).length === 1 && kinds.flat;
   $('found').textContent = onlyFlats ? `Нашла квартир: ${r.count}` : `Нашла лотов: ${r.count}`;
+  $('sourceInfo').replaceChildren(sourceInfo(r.source_info));
   drawKinds(kinds);
   $('name').value = r.name;
   $('warnings').replaceChildren(...r.warnings.map(w => {
@@ -457,7 +471,7 @@ $('make').addEventListener('click', async () => {
     $('preview').hidden = true;
     $('url').value = '';
     openFeeds($('project').value);
-  } catch (err) { fail(err); }
+  } catch (err) { fail(err, false); }
 });
 
 function feedCard(f) {
@@ -468,6 +482,19 @@ function feedCard(f) {
   info.style.margin = '4px 0 8px';
   info.textContent = `${s.count ?? 0} квартир · обновлён ${s.ok || '—'}` + (s.images_failed ? ` · без картинки: ${s.images_failed}` : '');
   c.append(info);
+  if (f.source_info && f.source_info.technology) c.append(sourceInfo(f.source_info));
+  if (s.pending) {
+    const warning = el('div', {className: 'note'}, el('strong', {textContent: 'Обновление приостановлено. '}),
+      `${s.pending.message}. Текущий фид оставлен без изменений.`);
+    if (f.mine && s.pending.new_count > 0) {
+      const approve = el('button', {className: 'ghost', textContent: `Подтвердить ${s.pending.new_count} лотов`});
+      approve.style.marginTop = '10px';
+      approve.onclick = async () => { if (!confirm('Применить найденные изменения и заменить текущий фид?')) return;
+        approve.disabled = true; try { const {job} = await api(`api/feeds/${f.slug}/approve`, {}); await wait(job); loadFeeds(); } catch (err) { fail(err, false); } };
+      warning.append(el('br'), approve);
+    }
+    c.append(warning);
+  }
   f.files.forEach(x => {
     const row = el('div', {className: 'file'}, el('strong', {textContent: x.label}), ' ', el('span', {className: 'muted', textContent: `${x.count ?? ''} шт.`}));
     if (x.check) row.append(el('div', {className: x.check.ok ? 'ok' : 'bad', textContent: (x.check.ok ? '✓ ' : '✗ ') + x.check.text}));
@@ -500,7 +527,7 @@ function feedCard(f) {
   up.onclick = async () => {
     up.disabled = true; up.textContent = 'Обновляю…';
     try { const {job} = await api(`api/feeds/${f.slug}/refresh`, {}); await wait(job); }
-    catch (err) { fail(err); }
+    catch (err) { fail(err, false); }
     busy(''); loadFeeds();
   };
   const del = document.createElement('button'); del.className = 'danger'; del.textContent = 'Удалить';

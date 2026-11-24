@@ -1,0 +1,45 @@
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import engine
+
+
+class RefreshSafetyTests(unittest.TestCase):
+    def test_source_summary_marks_validated_platform_complete(self):
+        info = engine.source_info({'kind': 'api', 'schema': 'idalite', 'url': 'https://site/api'}, 93, 93)
+        self.assertEqual(info['completeness'], 'confirmed')
+        self.assertEqual(info['address'], 'https://site/api')
+
+    def test_suspicious_refresh_is_saved_until_approval(self):
+        with tempfile.TemporaryDirectory() as data:
+            feeds = os.path.join(data, 'feeds')
+            os.makedirs(feeds)
+            spec = {'slug': 'demo', 'name': 'Demo', 'owner': '1', 'source': {'kind': 'api'},
+                    'status': {'count': 100, 'ok': 'old'}}
+            with open(os.path.join(feeds, 'demo.json'), 'w', encoding='utf-8') as fh:
+                json.dump(spec, fh)
+            records = [{'id': str(i)} for i in range(20)]
+            details = {'old_count': 100, 'new_count': 20, 'message': 'Квартир стало 20 вместо 100'}
+            with patch.object(engine, 'DATA', data), patch.object(engine, 'run_build', side_effect=engine.CatalogChange(details, records)):
+                status = engine.refresh('demo')
+            self.assertEqual(status['count'], 100)
+            self.assertEqual(status['pending']['new_count'], 20)
+            self.assertTrue(os.path.exists(os.path.join(data, 'pending', 'demo.json')))
+
+            def approved(_spec, loaded, allow_change=False):
+                self.assertTrue(allow_change)
+                self.assertEqual(loaded, records)
+                return {'count': 20, 'files': [], 'checks': {}}
+
+            with patch.object(engine, 'DATA', data), patch.object(engine, 'run_build', side_effect=approved):
+                status = engine.refresh('demo', approve=True)
+            self.assertEqual(status['count'], 20)
+            self.assertNotIn('pending', status)
+            self.assertFalse(os.path.exists(os.path.join(data, 'pending', 'demo.json')))
+
+
+if __name__ == '__main__':
+    unittest.main()

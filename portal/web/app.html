@@ -246,19 +246,20 @@ async function devices(){const box=$('devList');if(!box)return;let list;try{list
 const KIND={login:'Входы',action:'Действия',open:'Открытие разделов',error:'Ошибки',security:'Безопасность',admin:'Админ',bot:'Боты'};
 async function journal(){
  const p=page(`<h1>Журнал</h1><p class="muted">Кто что делал в кабинете и где ловил ошибки. Хранится 90 дней, видит только суперадмин.</p>
-  <div class="tabs"><button class="active" data-scope="main">Основной журнал</button><button data-scope="bots">Ботские попытки</button></div>
+  <div class="tabs"><button class="active" data-scope="main">Основной журнал</button><button data-scope="bots">Ботские попытки</button><button data-scope="feed_errors">Ошибки создания фидов</button><button data-scope="feed_warnings">Изменения каталогов</button></div>
   <div class="card"><div class="row"><select id="jk"><option value="">Все события</option>${Object.entries(KIND).filter(([k])=>k!=='bot').map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
   <select id="ju"><option value="">Все люди</option></select><input id="jq" placeholder="Поиск по тексту" style="flex:1 1 200px"></div>
   <div class="scroll mt"><table><thead><tr><th>Когда</th><th>Кто</th><th>Что</th><th>Где и подробности</th></tr></thead><tbody id="jl"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody></table></div></div>`);
  const people=await api('/api/users');$('ju').append(...people.map(u=>new Option(fullName(u)+' · '+u.email,u.email)));
  const tone={error:'color:var(--err)',security:'color:var(--warn)'};
- let scope='main';async function load(){const q=new URLSearchParams({scope,kind:scope==='bots'?'':$('jk').value,user:$('ju').value,q:$('jq').value.trim()});
-  const list=await api('/api/admin/events?'+q);
+ let scope='main';async function load(){const special=scope.startsWith('feed_');const q=new URLSearchParams({scope,kind:scope==='bots'?'':$('jk').value,user:$('ju').value,q:$('jq').value.trim()});
+  let list=special?await api('/api/admin/feed-incidents'):await api('/api/admin/events?'+q);
+  if(special){const needle=$('jq').value.trim().toLowerCase();list=list.filter(x=>x.kind===(scope==='feed_errors'?'feed_error':'feed_warning')&&(!needle||JSON.stringify(x).toLowerCase().includes(needle)))};
   $('jl').innerHTML=list.length?list.map(e=>`<tr><td style="white-space:nowrap">${new Date(e.at*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'})}</td>
-   <td>${esc(e.email||'—')}<br><small class="muted">${esc(e.ip)}</small></td><td style="${tone[e.kind]||''}"><b>${esc(e.what)}</b><br><small class="muted">${KIND[e.kind]||e.kind}</small></td>
-   <td><small>${esc(e.page)}${e.detail?`<br><span class="muted" style="white-space:pre-wrap">${esc(e.detail.slice(0,400))}</span>`:''}</small></td></tr>`).join('')
+   <td>${esc(e.email||(e.user_id?'ID '+e.user_id:'—'))}<br><small class="muted">${esc(e.ip||'')}</small></td><td style="${tone[e.kind]||''}"><b>${esc(e.what)}</b><br><small class="muted">${KIND[e.kind]||e.kind}</small></td>
+   <td><small>${esc(e.page||(e.slug?`Фид: ${e.slug}`:''))}${e.detail?`<br><span class="muted" style="white-space:pre-wrap">${esc(e.detail.slice(0,400))}</span>`:''}</small></td></tr>`).join('')
    :'<tr><td colspan="4" class="empty">Ничего не нашлось</td></tr>'}
- p.querySelectorAll('[data-scope]').forEach(b=>b.onclick=()=>{scope=b.dataset.scope;p.querySelectorAll('[data-scope]').forEach(x=>x.classList.toggle('active',x===b));$('jk').disabled=$('ju').disabled=scope==='bots';load()});
+ p.querySelectorAll('[data-scope]').forEach(b=>b.onclick=()=>{scope=b.dataset.scope;p.querySelectorAll('[data-scope]').forEach(x=>x.classList.toggle('active',x===b));$('jk').disabled=$('ju').disabled=scope!=='main';load()});
  let t;$('jk').onchange=$('ju').onchange=load;$('jq').oninput=()=>{clearTimeout(t);t=setTimeout(load,300)};load()}
 
 async function users(){

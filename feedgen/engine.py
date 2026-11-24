@@ -2043,9 +2043,11 @@ def analyze(url):
         draft['buildings'].setdefault(l['building'] or '', l['due'])
     draft['page_text'] = page_text
     draft_id = hashlib.sha1(f'{url}{time.time()}'.encode()).hexdigest()[:16]
+    draft['source_info'] = source_info(source, len(lots), len(records))
     save_json(os.path.join(DATA, 'drafts', draft_id + '.json'), draft)
     return {'draft': draft_id, 'name': draft['name'], 'count': len(lots),
             'total': len(records), 'source': source['kind'], 'map': mapping,
+            'source_info': draft['source_info'],
             'kinds': {k: n for k in formats.KINDS if (n := sum(1 for l in lots if l['kind'] == k))},
             'url_template': template, 'url_confirmed': confirmed, 'warnings': warnings,
             'fields': [k for k in flat[0] if len(k) < 60][:80],
@@ -2057,14 +2059,53 @@ def analyze(url):
                 for l in lots[:5]]}
 
 
-def run_build(spec, records=None):
+SOURCE_NAMES = {
+    'html': 'HTML страницы', 'api': 'JSON API', 'graphql': 'GraphQL API',
+    'post_api': 'POST API', 'html_api': 'HTML внутри API', 'browser_ws': 'WebSocket',
+    'browser_sse': 'SSE-поток', 'browser_binary': 'бинарный API',
+    'browser_dom': 'DOM браузера', 'profitbase': 'Profitbase', 'macro': 'MACRO',
+    'adapter': 'специальный адаптер', 'feed': 'готовая выгрузка',
+}
+
+
+def source_info(source, count, total=None):
+    """Короткая безопасная справка об источнике для экрана анализа и проекта."""
+    kind = source.get('kind') or 'unknown'
+    address = (source.get('url') or source.get('endpoint') or source.get('ws_route') or
+               source.get('stream_route') or source.get('response_route') or
+               source.get('frame_url') or source.get('page_url') or '')
+    if address:
+        p = urllib.parse.urlsplit(str(address))
+        query = [(k, '***' if re.search(r'token|secret|signature|auth|api.?key', k, re.I) else v)
+                 for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True)]
+        address = urllib.parse.urlunsplit((p.scheme, p.netloc, p.path, urllib.parse.urlencode(query), p.fragment))
+    confirmed = bool(source.get('pagination_confirmed'))
+    if kind in ('feed', 'profitbase', 'macro', 'adapter') or source.get('schema') in ('hydra', 'idalite', 'profitbase', 'macro'):
+        confirmed = True
+    return {'kind': kind, 'technology': SOURCE_NAMES.get(kind, kind),
+            'address': str(address)[:500], 'count': count, 'records': total if total is not None else count,
+            'completeness': 'confirmed' if confirmed else 'unconfirmed',
+            'completeness_label': 'полнота подтверждена' if confirmed else 'полнота не подтверждена'}
+
+
+class CatalogChange(FeedError):
+    def __init__(self, details, records):
+        super().__init__(details['message'])
+        self.details, self.records = details, records
+
+
+def run_build(spec, records=None, allow_change=False):
     records = load_records(spec) if records is None else records
     lots = to_lots(spec, records)
     prev = (spec.get('status') or {}).get('count') or 0
+    sharp_drop = prev and len(lots) < prev * MIN_KEEP
+    sharp_growth = prev >= 10 and len(lots) >= prev * 2.5 and len(lots) - prev >= 50
+    if not allow_change and (sharp_drop or sharp_growth):
+        message = ('Сайт отдал 0 квартир' if not lots else f'Квартир стало {len(lots)} вместо {prev}')
+        raise CatalogChange({'old_count': prev, 'new_count': len(lots),
+                             'message': message + ' — изменение ждёт подтверждения'}, records)
     if not lots:
-        raise FeedError('Сайт отдал 0 квартир — старый фид оставлен')
-    if prev and len(lots) < prev * MIN_KEEP:
-        raise FeedError(f'Квартир стало {len(lots)} вместо {prev} — похоже на сбой, старый фид оставлен')
+        raise FeedError('Нельзя подтвердить пустой каталог: в нём нет ни одного подходящего лота')
     top = {}
     for l in lots:
         n = formats.int_of(l['floor'])
@@ -2110,6 +2151,7 @@ def run_build(spec, records=None):
             fh.write(data)
         os.replace(out + '.tmp', out)
     images.sweep()
+    spec['source_info'] = source_info(spec.get('source') or {}, len(lots), len(records))
     return {'count': len(lots), 'with_old': sum(1 for l in lots if l['oldprice']),
             'images': len(images.used), 'images_failed': len(images.failed),
             'files': files, 'checks': checks}
@@ -2226,18 +2268,47 @@ def create(draft_id, options):
     return {'slug': slug, **result}
 
 
-def refresh(slug):
+def pending_path(slug):
+    return os.path.join(DATA, 'pending', slug + '.json')
+
+
+def incident(kind, spec, text, detail=''):
+    """Предупреждения фонового обновления доступны суперадмину через отдельный журнал."""
+    item = {'at': int(time.time()), 'kind': kind, 'what': str(text)[:300], 'detail': str(detail)[:2000],
+            'user_id': str(spec.get('owner') or ''), 'slug': str(spec.get('slug') or '')[:60]}
+    os.makedirs(DATA, exist_ok=True)
+    with open(os.path.join(DATA, 'incidents.jsonl'), 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(item, ensure_ascii=False) + '\n')
+
+
+def refresh(slug, approve=False):
     if not re.fullmatch(r'[a-z0-9\-]{1,60}', slug):
         raise FeedError('Неверное имя фида')
     with open(spec_path(slug), encoding='utf-8') as fh:
         spec = json.load(fh)
     status = spec.get('status') or {}
     try:
-        status.update(run_build(spec))
+        records = None
+        if approve:
+            with open(pending_path(slug), encoding='utf-8') as fh:
+                records = json.load(fh)['records']
+        status.update(run_build(spec, records, allow_change=approve))
         status.update(ok=f'{datetime.now(MSK):%Y-%m-%d %H:%M}', error=None)
+        status.pop('pending', None)
+        if approve and os.path.exists(pending_path(slug)):
+            os.remove(pending_path(slug))
         log(f'{slug}: {status["count"]} офферов')
+    except CatalogChange as exc:
+        os.makedirs(os.path.dirname(pending_path(slug)), exist_ok=True)
+        save_json(pending_path(slug), {'records': exc.records, 'details': exc.details,
+                                      'at': f'{datetime.now(MSK):%Y-%m-%d %H:%M}'})
+        status['pending'] = {**exc.details, 'at': f'{datetime.now(MSK):%Y-%m-%d %H:%M}'}
+        status['error'] = None
+        incident('feed_warning', spec, 'Резкое изменение каталога', exc.details['message'])
+        log(f'{slug}: ПРЕДУПРЕЖДЕНИЕ {exc}')
     except Exception as exc:
         status['error'] = f'{datetime.now(MSK):%Y-%m-%d %H:%M}: {exc}'[:300]
+        incident('feed_error', spec, 'Ошибка обновления фида', str(exc))
         log(f'{slug}: ОШИБКА {exc}')
     spec['status'] = status
     save_json(spec_path(slug), spec)
@@ -2281,8 +2352,8 @@ def main():
                 inn = find_inn(org)
                 if inn:                  # важнее ИНН со страницы: там может быть управляющая компания
                     result['fill']['inn'] = inn
-        elif cmd == 'refresh':
-            result = refresh(sys.argv[2])
+        elif cmd in ('refresh', 'approve'):
+            result = refresh(sys.argv[2], approve=cmd == 'approve')
             if result.get('error'):
                 raise FeedError(result['error'])
         else:

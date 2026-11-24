@@ -1,0 +1,18 @@
+[Unit]
+Description=Feed Platform portal
+After=network-online.target
+
+[Service]
+User=portal
+EnvironmentFile=/etc/feed-platform/portal.env
+ExecStart=/usr/bin/python3 /opt/feed-platform/portal/app.py
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=150M
+ReadWritePaths=/opt/feed-platform/portal/data
+
+[Install]
+WantedBy=multi-user.target

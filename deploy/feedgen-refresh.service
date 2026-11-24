@@ -1,0 +1,14 @@
+[Unit]
+Description=Refresh Feed Platform feeds
+
+[Service]
+Type=oneshot
+User=feedgen
+EnvironmentFile=/etc/feed-platform/feedgen.env
+ExecStart=/opt/feed-platform/tools/feedgen/venv/bin/python /opt/feed-platform/tools/feedgen/engine.py refresh-all
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=900M
+ReadWritePaths=/opt/feed-platform/tools/feedgen/data /opt/feed-platform/tools/feedgen/public

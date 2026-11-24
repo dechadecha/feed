@@ -1,0 +1,37 @@
+server {
+    listen 80;
+    listen [::]:80;
+    server_name example.ru www.example.ru;
+    server_tokens off;
+    client_max_body_size 16m;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header X-Content-Type-Options nosniff always;
+
+    location = /auth/check {
+        internal;
+        proxy_pass http://127.0.0.1:8096/auth/check;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Original-Method $request_method;
+    }
+    location @login { return 302 /login?next=$request_uri; }
+
+    location = /feedgen { return 301 /feedgen/; }
+    location /feedgen/ {
+        auth_request /auth/check;
+        auth_request_set $u_id $upstream_http_x_user_id;
+        auth_request_set $u_role $upstream_http_x_user_role;
+        auth_request_set $u_grants $upstream_http_x_user_grants;
+        error_page 401 = @login;
+        proxy_pass http://127.0.0.1:8095/;
+        proxy_set_header Host $host;
+        proxy_set_header X-User-Id $u_id;
+        proxy_set_header X-User-Role $u_role;
+        proxy_set_header X-User-Grants $u_grants;
+        proxy_read_timeout 60s;
+    }
+    location /feeds/g/ { alias /opt/feed-platform/tools/feedgen/public/g/; }
+    location / { proxy_pass http://127.0.0.1:8096; proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr; }
+}

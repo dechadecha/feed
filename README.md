@@ -27,6 +27,8 @@
 
 Журнал (`events` в базе портала, 90 дней, видит только суперадмин): входы и неудачные попытки, регистрации, смена паролей и 2FA, открытие разделов и действия в генераторе и на карте (их пишет `/auth/check`), действия админов, ошибки, которые человек увидел в браузере (`theme.js` → `/api/log/client`).
 
+Ошибки сборки фидов вынесены из общего журнала во вкладку «Ошибки создания фидов», а резкие изменения каталога — во вкладку «Изменения каталогов». Если при обновлении число лотов резко падает, рабочие файлы не перезаписываются: новая выборка кладётся в `data/pending`, предупреждение показывается внутри проекта, и владелец должен явно подтвердить замену. После анализа рядом с примерами показываются технология, адрес источника, число записей и статус подтверждения полноты; эта же справка сохраняется в проекте.
+
 Неудачные входы с неизвестными почтами и отклонённые бот-регистрации вынесены во вкладку «Ботские попытки»; основной журнал оставляет события реальных пользователей. Для существующего аккаунта три неверных пароля подряд включают блокировку входа на 5 минут. Администратор видит счётчик и срок в списке пользователей, может снять блокировку либо установить её на 5/10 минут или 1/2 часа. На nginx дополнительно ограничена частота запросов к `/api/login` и `/api/register`; свободная регистрация остаётся открытой.
 
 Новые люди регистрируются сами на `/register` и получают роль «Ждёт подтверждения»: кабинет открывается, сервисы нет, пока админ не выберет роль. Удалённый пользователь сразу теряет вход, его фиды переходят удалившему админу. Первый админ: `sudo -u portal PORTAL_DATA=... python3 app.py adduser почта admin`.
@@ -63,7 +65,115 @@
 
 Генератор ходит на сайты напрямую, при сбое через SOCKS-туннель на Яндекс-сервер (`socks-yandex`, 127.0.0.1:1081; пользователь `feedproxy` на example.invalid). Пользователь `tunnel` на YOUR_SERVER нужен Яндекс-серверу для его задач по ЦИАН, его не трогать.
 
-## Выкладка генератора
+## Развёртывание с нуля на Ubuntu/Debian
+
+Ниже — самостоятельная установка портала и генератора. Карта проектов живёт в отдельном репозитории и в эти команды не входит. Нужны домен с A/AAAA-записью на сервер, Ubuntu 22.04+/Debian 12+, минимум 1 ГБ RAM (лучше 2 ГБ на время Chromium), root/sudo и открытые 80/443.
+
+### 1. Пакеты, пользователи и код
+
+```bash
+sudo apt update
+sudo apt install -y git nginx certbot python3-certbot-nginx python3 python3-venv python3-pip sqlite3 ca-certificates
+sudo useradd --system --home /opt/feed-platform/tools/feedgen --shell /usr/sbin/nologin feedgen
+sudo useradd --system --home /opt/feed-platform/portal --shell /usr/sbin/nologin portal
+sudo mkdir -p /opt/feed-platform /etc/feed-platform
+sudo git clone https://github.com/OWNER/REPOSITORY.git /opt/feed-platform/source
+sudo mkdir -p /opt/feed-platform/tools/feedgen /opt/feed-platform/portal
+sudo cp -a /opt/feed-platform/source/feedgen/. /opt/feed-platform/tools/feedgen/
+sudo cp -a /opt/feed-platform/source/portal/. /opt/feed-platform/portal/
+sudo python3 -m venv /opt/feed-platform/tools/feedgen/venv
+sudo /opt/feed-platform/tools/feedgen/venv/bin/pip install -r /opt/feed-platform/source/deploy/requirements.txt
+sudo PLAYWRIGHT_BROWSERS_PATH=/opt/feed-platform/tools/feedgen/browsers \
+  /opt/feed-platform/tools/feedgen/venv/bin/playwright install --with-deps chromium
+sudo mkdir -p /opt/feed-platform/tools/feedgen/data/{drafts,feeds,jobs,pending} \
+  /opt/feed-platform/tools/feedgen/public/g /opt/feed-platform/portal/data
+sudo chown -R feedgen:feedgen /opt/feed-platform/tools/feedgen
+sudo chown -R portal:portal /opt/feed-platform/portal
+```
+
+Заменить `OWNER/REPOSITORY` на адрес репозитория. Для приватного репозитория использовать deploy key или GitHub token с read-only доступом, не вставлять токен в README или unit-файлы.
+
+### 2. Переменные и секреты
+
+```bash
+sudo cp /opt/feed-platform/source/deploy/feedgen.env.example /etc/feed-platform/feedgen.env
+sudo cp /opt/feed-platform/source/deploy/portal.env.example /etc/feed-platform/portal.env
+sudo chmod 600 /etc/feed-platform/*.env
+sudoedit /etc/feed-platform/feedgen.env
+sudoedit /etc/feed-platform/portal.env
+```
+
+В `feedgen.env` обязательны публичный URL фидов и `GROQ_API_KEY` для распознавания нестандартных полей. `FEEDGEN_PROXIES` можно оставить пустым; синтаксис при нескольких прокси описан в `engine.py`. `PLAYWRIGHT_BROWSERS_PATH` должен совпадать с каталогом установки Chromium. В `portal.env` заменить домен и выбрать один почтовый вариант ниже. Файлы `.env`, база, каталоги `data`, браузеры и готовые фиды не коммитятся.
+
+### 3. Почта
+
+Вариант A — Yandex Cloud Postbox, удобен, если провайдер сервера закрыл SMTP-порты:
+
+1. В Yandex Cloud создать сервисный аккаунт с ролью `postbox.sender` и статический ключ.
+2. В Postbox подтвердить домен отправителя и добавить выданные DKIM-записи в DNS. Дождаться статуса подтверждения.
+3. Заполнить `POSTBOX_KEY_ID`, `POSTBOX_SECRET`, `MAIL_FROM`; SMTP-переменные оставить закомментированными.
+
+Вариант B — обычный SMTP: заполнить `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, а `POSTBOX_*` не задавать. Порт `465` использует SSL сразу; остальные порты — STARTTLS. Дополнительно настроить SPF, DKIM и DMARC у почтового провайдера.
+
+После запуска проверить реальной доставкой:
+
+```bash
+sudo bash -c 'set -a; source /etc/feed-platform/portal.env; \
+  exec python3 /opt/feed-platform/portal/app.py testmail you@example.ru'
+```
+
+Значения со специальными символами в `EnvironmentFile` нужно заключить в двойные кавычки. Команда загружает тот же файл, поэтому не печатает секреты в аргументах процесса.
+
+### 4. systemd, nginx и HTTPS
+
+```bash
+sudo cp /opt/feed-platform/source/deploy/*.service /etc/systemd/system/
+sudo cp /opt/feed-platform/source/deploy/feedgen-refresh.timer /etc/systemd/system/
+sudo cp /opt/feed-platform/source/deploy/nginx.conf.example /etc/nginx/sites-available/feed-platform
+sudo sed -i 's/example\.ru/ВАШ-ДОМЕН/g' /etc/nginx/sites-available/feed-platform
+sudo ln -s /etc/nginx/sites-available/feed-platform /etc/nginx/sites-enabled/feed-platform
+sudo nginx -t
+sudo systemctl daemon-reload
+sudo systemctl enable --now portal feedgen feedgen-refresh.timer nginx
+sudo certbot --nginx -d ВАШ-ДОМЕН -d www.ВАШ-ДОМЕН
+```
+
+Если `www` не используется, убрать его из nginx и certbot. После Certbot снова выполнить `sudo nginx -t && sudo systemctl reload nginx`. Публичным остаётся только `/feeds/g/`; `/feedgen/` защищён сессией через `auth_request`. Нельзя проксировать 8095 и 8096 напрямую наружу: приложения слушают localhost и доверяют пользовательским заголовкам только от nginx.
+
+### 5. Первый суперадмин и проверка
+
+```bash
+sudo -u portal env PORTAL_DATA=/opt/feed-platform/portal/data \
+  python3 /opt/feed-platform/portal/app.py adduser admin@example.ru owner
+sudo systemctl status portal feedgen feedgen-refresh.timer --no-pager
+curl -I https://ВАШ-ДОМЕН/
+curl -I https://ВАШ-ДОМЕН/feedgen/
+sudo journalctl -u portal -u feedgen -n 100 --no-pager
+cd /opt/feed-platform/source/feedgen && \
+  /opt/feed-platform/tools/feedgen/venv/bin/python -m unittest -v test_catalogs test_modern test_profitbase test_macro_catalog
+python3 /opt/feed-platform/source/portal/security_test.py https://ВАШ-ДОМЕН --site
+```
+
+Ожидается: главная отвечает, `/feedgen/` без сессии отправляет на вход, сервисы active, 65 тестов проходят. Затем войти, создать тестовый проект, проанализировать публичный каталог, собрать один YML и открыть его URL без авторизации.
+
+### 6. Обновление, резервная копия и перенос
+
+Перед обновлением сохранить данные, затем копировать только код и перезапускать сервисы:
+
+```bash
+sudo tar -C /opt/feed-platform -czf /root/feed-platform-backup-$(date +%F).tgz \
+  portal/data tools/feedgen/data tools/feedgen/public
+cd /opt/feed-platform/source && sudo git pull --ff-only
+sudo rsync -a --delete --exclude data --exclude public --exclude venv --exclude browsers \
+  feedgen/ /opt/feed-platform/tools/feedgen/
+sudo rsync -a --delete --exclude data portal/ /opt/feed-platform/portal/
+sudo systemctl restart portal feedgen
+sudo systemctl is-active portal feedgen
+```
+
+Для полного переноса нужны три набора: `portal/data` (пользователи, сессии, журнал), `tools/feedgen/data` (проекты, спецификации, черновики, предупреждения) и `tools/feedgen/public` (действующие файлы и картинки). Плюс отдельно перенести `/etc/feed-platform/*.env` защищённым каналом и заново выпустить TLS-сертификат. Восстанавливать архив следует при остановленных сервисах, затем вернуть владельцев `portal:portal` и `feedgen:feedgen` и запустить сервисы.
+
+## Быстрая выкладка на текущий сервер
 
 ```bash
 scp feedgen/*.py feedgen/index.html YOUR_SERVER:/opt/feed-platform/tools/feedgen/
@@ -71,6 +181,21 @@ ssh YOUR_SERVER systemctl restart feedgen
 scp portal/app.py YOUR_SERVER:/opt/feed-platform/portal/ && scp portal/web/* YOUR_SERVER:/opt/feed-platform/portal/web/
 ssh YOUR_SERVER systemctl restart portal
 ```
+
+## Последняя живая проверка источников
+
+Проверено с боевого сервера 24 ноября 2026 года. Это снимок состояния чужих сайтов на конкретную дату, а не вечная гарантия: сайт может поменять API без предупреждения.
+
+| Сайт | Результат | Технология | Полнота |
+|---|---:|---|---|
+| `https://example.invalid/search` | 283 записи вместо 10 карточек в HTML | Hydra JSON API, `/hydra/json/data.json` | подтверждена профильной проверкой Hydra |
+| `https://example.invalid/flats` | 93 квартиры | Idalite API с проектом, статусом и пагинацией | подтверждена профильной проверкой Idalite |
+| `https://example.invalid/projects/secretgarden#complex-flats` | 237 лотов | сохранённый API-адаптер | подтверждена адаптером |
+| `https://example.invalid/apartments/` | каталог не найден | сайт изменился относительно прежнего теста | не подтверждена, не использовать как успешный пример |
+| `https://example.invalid/flats-search` | API ответил неполной выборкой, разбор остановлен | динамический API/DOM | намеренно отклонена, чтобы не создать урезанный фид |
+| `https://example.invalid/` | список квартир по главной странице не найден | динамический сайт | нужна точная ссылка на каталог; не считать успешной проверкой |
+
+WebSocket, SSE, MessagePack/gRPC-web, DOM-only, Nuxt/Next и GraphQL покрыты регрессионными тестами. Публичных стабильных real-estate URL без авторизации для каждого редкого транспорта на дату проверки нет, поэтому README не выдаёт синтетический тест за живой. DOM-only остаётся экспериментальным и всегда показывает неподтверждённую полноту.
 
 ## Дальше
 
@@ -81,5 +206,6 @@ ssh YOUR_SERVER systemctl restart portal
 ## TODO / бэклог
 
 - Генератор фидов: составные каталоги, где квартиры, цены, корпуса и изображения приходят из нескольких API и требуют автоматического объединения по ID; общий механизм многошаговых публичных сессий для новых CRM; исследование API мобильных приложений; закрытые WAF/CAPTCHA/авторизованные каталоги подключать только через официальный API или фид владельца.
+- DOM-only оставить экспериментальным резервом: технология распознаётся, но полнота каталога не считается подтверждённой, пока отдельно не проверены виртуальные списки, бесконечная прокрутка и скрытая пагинация.
 - Транскрибация и анализ звонков (обсуждали 2026-11-09, отложено). Модели на сервере не крутить. Расшифровка: воркер на ПК Дениса (RTX 3060 12 ГБ, Whisper large-v3, сам забирает очередь по https) + облако (SpeechKit/SaluteSpeech, раздельные каналы) как запасной. Анализ через LLM по API: проекты, свои чек-листы и промпты, баллы, «целевой или нет» с цитатами, сводки по менеджерам и каналам. Записи из UIS/Mango по API и загрузкой. Записи звонков — персональные данные: хранить на российском сервере, не на YOUR_SERVER. Открытые вопросы: объём в месяц, источники, ПК или круглосуточно, покупка RU-сервера.
 - Остальные сервисы с радара (заявки, семантика, скрины выдачи, медиаплан) добавлять на главную и в меню по мере готовности.

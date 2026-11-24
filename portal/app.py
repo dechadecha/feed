@@ -484,6 +484,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not user or user['role'] != 'owner':
                     return self.send(403, {'error': 'только для суперадмина'})
                 return self.send(200, feedgen('/api/feeds', None, user))
+            if path == '/api/admin/feed-incidents':
+                if not user or user['role'] != 'owner':
+                    return self.send(403, {'error': 'только для суперадмина'})
+                items = feedgen('/api/incidents', None, user)
+                emails = {str(r['id']): r['email'] for r in con.execute('select id,email from users')}
+                for item in items:
+                    item['email'] = emails.get(str(item.get('user_id') or ''), '')
+                return self.send(200, items)
             # страницы
             pages = {'/': 'index.html', '/login': 'login.html', '/reset': 'reset.html', '/register': 'login.html'}
             if path in pages:
