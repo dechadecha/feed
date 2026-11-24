@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
-PUBLIC_URL = os.environ.get('FEEDGEN_PUBLIC_URL', 'http://example.invalid/feeds/g').rstrip('/')
+PUBLIC_URL = os.environ.get('FEEDGEN_PUBLIC_URL', 'http://127.0.0.1/feeds/g').rstrip('/')
 PUBLIC_URL_IP = os.environ.get('FEEDGEN_PUBLIC_URL_IP', '').rstrip('/')   # та же папка по голому IP
 JOBS = os.path.join(DATA, 'jobs')
 ENGINE = os.path.join(HERE, 'engine.py')

@@ -1,6 +1,6 @@
 # Feed Platform: фиды и инструменты
 
-Генератор фидов для рекламы недвижимости и портал инструментов https://example.invalid.
+Генератор фидов для рекламы недвижимости и портал инструментов https://example.ru.
 
 ## Развёртывание с нуля на Ubuntu/Debian
 
@@ -11,20 +11,20 @@
 ```bash
 sudo apt update
 sudo apt install -y git nginx certbot python3-certbot-nginx python3 python3-venv python3-pip sqlite3 ca-certificates
-sudo useradd --system --home /opt/feed-platform/tools/feedgen --shell /usr/sbin/nologin feedgen
+sudo useradd --system --home /opt/feed-platform/feedgen --shell /usr/sbin/nologin feedgen
 sudo useradd --system --home /opt/feed-platform/portal --shell /usr/sbin/nologin portal
 sudo mkdir -p /opt/feed-platform /etc/feed-platform
 sudo git clone https://github.com/OWNER/REPOSITORY.git /opt/feed-platform/source
-sudo mkdir -p /opt/feed-platform/tools/feedgen /opt/feed-platform/portal
-sudo cp -a /opt/feed-platform/source/feedgen/. /opt/feed-platform/tools/feedgen/
+sudo mkdir -p /opt/feed-platform/feedgen /opt/feed-platform/portal
+sudo cp -a /opt/feed-platform/source/feedgen/. /opt/feed-platform/feedgen/
 sudo cp -a /opt/feed-platform/source/portal/. /opt/feed-platform/portal/
-sudo python3 -m venv /opt/feed-platform/tools/feedgen/venv
-sudo /opt/feed-platform/tools/feedgen/venv/bin/pip install -r /opt/feed-platform/source/deploy/requirements.txt
-sudo PLAYWRIGHT_BROWSERS_PATH=/opt/feed-platform/tools/feedgen/browsers \
-  /opt/feed-platform/tools/feedgen/venv/bin/playwright install --with-deps chromium
-sudo mkdir -p /opt/feed-platform/tools/feedgen/data/{drafts,feeds,jobs,pending} \
-  /opt/feed-platform/tools/feedgen/public/g /opt/feed-platform/portal/data
-sudo chown -R feedgen:feedgen /opt/feed-platform/tools/feedgen
+sudo python3 -m venv /opt/feed-platform/feedgen/venv
+sudo /opt/feed-platform/feedgen/venv/bin/pip install -r /opt/feed-platform/source/deploy/requirements.txt
+sudo PLAYWRIGHT_BROWSERS_PATH=/opt/feed-platform/feedgen/browsers \
+  /opt/feed-platform/feedgen/venv/bin/playwright install --with-deps chromium
+sudo mkdir -p /opt/feed-platform/feedgen/data/{drafts,feeds,jobs,pending} \
+  /opt/feed-platform/feedgen/public/g /opt/feed-platform/portal/data
+sudo chown -R feedgen:feedgen /opt/feed-platform/feedgen
 sudo chown -R portal:portal /opt/feed-platform/portal
 ```
 
@@ -87,7 +87,7 @@ curl -I https://ВАШ-ДОМЕН/
 curl -I https://ВАШ-ДОМЕН/feedgen/
 sudo journalctl -u portal -u feedgen -n 100 --no-pager
 cd /opt/feed-platform/source/feedgen && \
-  /opt/feed-platform/tools/feedgen/venv/bin/python -m unittest -v test_catalogs test_modern test_profitbase test_macro_catalog
+  /opt/feed-platform/feedgen/venv/bin/python -m unittest -v test_catalogs test_modern test_profitbase test_macro_catalog
 python3 /opt/feed-platform/source/portal/security_test.py https://ВАШ-ДОМЕН --site
 ```
 
@@ -99,21 +99,21 @@ python3 /opt/feed-platform/source/portal/security_test.py https://ВАШ-ДОМ�
 
 ```bash
 sudo tar -C /opt/feed-platform -czf /root/feed-platform-backup-$(date +%F).tgz \
-  portal/data tools/feedgen/data tools/feedgen/public
+  portal/data feedgen/data feedgen/public
 cd /opt/feed-platform/source && sudo git pull --ff-only
 sudo rsync -a --delete --exclude data --exclude public --exclude venv --exclude browsers \
-  feedgen/ /opt/feed-platform/tools/feedgen/
+  feedgen/ /opt/feed-platform/feedgen/
 sudo rsync -a --delete --exclude data portal/ /opt/feed-platform/portal/
 sudo systemctl restart portal feedgen
 sudo systemctl is-active portal feedgen
 ```
 
-Для полного переноса нужны три набора: `portal/data` (пользователи, сессии, журнал), `tools/feedgen/data` (проекты, спецификации, черновики, предупреждения) и `tools/feedgen/public` (действующие файлы и картинки). Плюс отдельно перенести `/etc/feed-platform/*.env` защищённым каналом и заново выпустить TLS-сертификат. Восстанавливать архив следует при остановленных сервисах, затем вернуть владельцев `portal:portal` и `feedgen:feedgen` и запустить сервисы.
+Для полного переноса нужны три набора: `portal/data` (пользователи, сессии, журнал), `feedgen/data` (проекты, спецификации, черновики, предупреждения) и `feedgen/public` (действующие файлы и картинки). Плюс отдельно перенести `/etc/feed-platform/*.env` защищённым каналом и заново выпустить TLS-сертификат. Восстанавливать архив следует при остановленных сервисах, затем вернуть владельцев `portal:portal` и `feedgen:feedgen` и запустить сервисы.
 
-## Быстрая выкладка на текущий сервер
+## Повторная выкладка на сервер
 
 ```bash
-scp feedgen/*.py feedgen/index.html YOUR_SERVER:/opt/feed-platform/tools/feedgen/
+scp feedgen/*.py feedgen/index.html YOUR_SERVER:/opt/feed-platform/feedgen/
 ssh YOUR_SERVER systemctl restart feedgen
 scp portal/app.py YOUR_SERVER:/opt/feed-platform/portal/ && scp portal/web/* YOUR_SERVER:/opt/feed-platform/portal/web/
 ssh YOUR_SERVER systemctl restart portal
@@ -121,13 +121,13 @@ ssh YOUR_SERVER systemctl restart portal
 
 ## Что где работает
 
-Всё живёт на сервере `YOUR_SERVER` (example.invalid, Serverspace, Нью-Джерси). Из России он доступен, отдельный сервер example.invalid пробовали и удалили: из России до него не было связи.
+Компоненты можно разместить на одном Linux-сервере. Ниже используются условный домен `example.ru`, каталог `/opt/feed-platform` и имя SSH-хоста `YOUR_SERVER`: замени их своими значениями.
 
 | Что | Адрес | Где на сервере |
 |---|---|---|
-| Генератор фидов | https://example.invalid/feedgen/ | `/opt/feed-platform/tools/feedgen/` |
-| Карта проектов | https://example.invalid/map/ | `/opt/feed-platform/tools/map/` (код: репозиторий competitor-map) |
-| Главная, вход, кабинет | https://example.invalid/ , /login , /app/ | `/opt/feed-platform/portal/` (сервис `portal`, порт 8096) |
+| Генератор фидов | https://example.ru/feedgen/ | `/opt/feed-platform/feedgen/` |
+| Карта проектов | https://example.ru/map/ | `/opt/feed-platform/tools/map/` (код: репозиторий competitor-map) |
+| Главная, вход, кабинет | https://example.ru/ , /login , /app/ | `/opt/feed-platform/portal/` (сервис `portal`, порт 8096) |
 
 Вход по почте и паролю, сессия в cookie на 30 дней. nginx перед `/feedgen/` и `/map/` спрашивает портал (`auth_request /auth/check`) и передаёт инструментам `X-User-Id`, `X-User-Role`, `X-User-Grants`. Карте nginx сам подставляет её старый общий пароль, менять её код не пришлось. Фиды `/feeds/g/` открыты. Секреты лежат в `/etc/feed-platform/`, доступ админа в `ACCESS-feed-platform.txt` (в репозиторий не попадает).
 
@@ -154,7 +154,7 @@ ssh YOUR_SERVER systemctl restart portal
 
 Проверки безопасности: `portal/security_test.py` (локально против тестовой базы и `--site` против боевого домена без пароля).
 
-Почта (приглашения, «Забыли пароль?», уведомления о регистрации) уходит через Yandex Cloud Postbox: API как у Amazon SES, по https, потому что хостинг YOUR_SERVER закрыл почтовые порты. Ключ сервисного аккаунта `portal-mail` (роль `postbox.sender`) лежит в `/etc/feed-platform/portal.env` (`POSTBOX_KEY_ID`, `POSTBOX_SECRET`, `MAIL_FROM`). Домен подписан DKIM (две CNAME-записи в Cloud DNS сделал Postbox). Квота Postbox по умолчанию 200 писем в сутки. Проверка: `python3 app.py testmail почта`. Запасной путь — SMTP (`SMTP_HOST` и т. д.), если хостинг откроет порты.
+Почта (приглашения, восстановление пароля и уведомления) может уходить через Yandex Cloud Postbox по HTTPS и не зависит от доступности SMTP-портов. Ключ сервисного аккаунта с ролью `postbox.sender` хранится в `/etc/feed-platform/portal.env`. Домен отправителя нужно подтвердить и подписать DKIM-записями из Postbox. Альтернатива — обычный SMTP по переменным из шаблона.
 
 Отдельные клиентские фиды на сервере собираются своими скриптами вне этого репозитория, их ссылки не менять без договорённости.
 
@@ -180,17 +180,17 @@ ssh YOUR_SERVER systemctl restart portal
 
 ## Сеть
 
-Генератор ходит на сайты напрямую, при сбое через SOCKS-туннель на Яндекс-сервер (`socks-yandex`, 127.0.0.1:1081; пользователь `feedproxy` на example.invalid). Пользователь `tunnel` на YOUR_SERVER нужен Яндекс-серверу для его задач по ЦИАН, его не трогать.
+Генератор обращается к публичным сайтам напрямую. При необходимости можно задать резервные SOCKS-прокси через `FEEDGEN_PROXIES`; адреса, учётные записи и ключи конкретной инфраструктуры хранятся только в `/etc/feed-platform/feedgen.env` и не коммитятся.
 
 ## Дальше
 
 - Карта проектов в общем стиле и с двумя темами (код в отдельном репозитории); скрыть правку для не-админов.
 - Машиноместа, кладовые и коммерция для Циана и Авито (нужны их шаблоны); загородные дома; фиды Директа для других ниш; обогащённые планировки.
-- Перенос проектов на отдельный российский сервер (не Яндекс), YOUR_SERVER оставить под личное и Telegram.
+- При необходимости перенести проекты на отдельный сервер в нужной юрисдикции.
 
 ## TODO / бэклог
 
 - Генератор фидов: составные каталоги, где квартиры, цены, корпуса и изображения приходят из нескольких API и требуют автоматического объединения по ID; общий механизм многошаговых публичных сессий для новых CRM; исследование API мобильных приложений; закрытые WAF/CAPTCHA/авторизованные каталоги подключать только через официальный API или фид владельца.
 - DOM-only оставить экспериментальным резервом: технология распознаётся, но полнота каталога не считается подтверждённой, пока отдельно не проверены виртуальные списки, бесконечная прокрутка и скрытая пагинация.
-- Транскрибация и анализ звонков (обсуждали 2026-11-09, отложено). Модели на сервере не крутить. Расшифровка: воркер на ПК Дениса (RTX 3060 12 ГБ, Whisper large-v3, сам забирает очередь по https) + облако (SpeechKit/SaluteSpeech, раздельные каналы) как запасной. Анализ через LLM по API: проекты, свои чек-листы и промпты, баллы, «целевой или нет» с цитатами, сводки по менеджерам и каналам. Записи из UIS/Mango по API и загрузкой. Записи звонков — персональные данные: хранить на российском сервере, не на YOUR_SERVER. Открытые вопросы: объём в месяц, источники, ПК или круглосуточно, покупка RU-сервера.
+- Транскрибация и анализ звонков отложены в отдельный проект и не входят в развёртывание генератора фидов.
 - Остальные сервисы с радара (заявки, семантика, скрины выдачи, медиаплан) добавлять на главную и в меню по мере готовности.

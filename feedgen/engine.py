@@ -43,7 +43,7 @@ import html_catalog
 
 DATA = os.environ.get('FEEDGEN_DATA', '/var/lib/feedgen')
 PUBLIC_DIR = os.environ.get('FEEDGEN_PUBLIC', '/var/www/html/feeds/g')
-PUBLIC_URL = os.environ.get('FEEDGEN_PUBLIC_URL', 'http://example.invalid/feeds/g').rstrip('/')
+PUBLIC_URL = os.environ.get('FEEDGEN_PUBLIC_URL', 'http://127.0.0.1/feeds/g').rstrip('/')
 MODEL = os.environ.get('FEEDGEN_MODEL', 'openai/gpt-oss-120b')
 UA = 'Mozilla/5.0 (compatible; feed-builder/1.0)'
 MSK = timezone(timedelta(hours=3))

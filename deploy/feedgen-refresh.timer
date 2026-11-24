@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily Feed Platform feed refresh
+Description=Daily Feed Platform refresh
 
 [Timer]
 OnCalendar=*-*-* 03:10:00
