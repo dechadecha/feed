@@ -1,0 +1,9 @@
+.env
+data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.deploy/
+.pytest_cache/
+.claude/

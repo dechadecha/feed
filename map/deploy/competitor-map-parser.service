@@ -1,0 +1,13 @@
+[Unit]
+Description=Карта проектов: данные парсера конкурентного анализа из таблицы
+After=network-online.target
+[Service]
+Type=oneshot
+User=competitor-map
+WorkingDirectory=/opt/feed-platform/map
+EnvironmentFile=/etc/feed-platform/map.env
+ExecStart=/opt/feed-platform/map/venv/bin/python -m app.parser_sync
+ExecStartPost=/opt/feed-platform/map/venv/bin/python -m app.maintenance --names
+Nice=10
+MemoryMax=300M
+TimeoutStartSec=20min

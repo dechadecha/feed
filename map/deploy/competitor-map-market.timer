@@ -1,0 +1,7 @@
+[Unit]
+Description=Импорт ЖК для карты раз в две недели
+[Timer]
+OnCalendar=*-*-01,15 05:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target

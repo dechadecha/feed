@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly competitor map database snapshot
+
+[Timer]
+OnCalendar=Sun 04:00
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

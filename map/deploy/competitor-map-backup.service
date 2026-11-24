@@ -1,0 +1,8 @@
+[Unit]
+Description=Снимок базы карты
+[Service]
+Type=oneshot
+User=competitor-map
+WorkingDirectory=/opt/feed-platform/map
+EnvironmentFile=/etc/feed-platform/map.env
+ExecStart=/bin/bash /opt/feed-platform/map/deploy/backup.sh

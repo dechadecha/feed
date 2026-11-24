@@ -1,0 +1,16 @@
+[Unit]
+Description=Карта проектов: импорт ЖК Москвы и области из справочников ЦИАН, Яндекса и Авито
+After=network-online.target
+[Service]
+Type=oneshot
+User=competitor-map
+WorkingDirectory=/opt/feed-platform/map
+EnvironmentFile=/etc/feed-platform/map.env
+ExecStartPre=/bin/bash /opt/feed-platform/map/deploy/backup.sh
+ExecStart=/opt/feed-platform/map/venv/bin/python -m app.market_feed
+# после импорта: одно написание застройщиков и склейка рус/англ названий
+ExecStartPost=/opt/feed-platform/map/venv/bin/python -m app.maintenance --developers
+ExecStartPost=/opt/feed-platform/map/venv/bin/python -m app.maintenance --names
+Nice=10
+MemoryMax=400M
+TimeoutStartSec=4h

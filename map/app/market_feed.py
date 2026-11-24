@@ -1,0 +1,242 @@
+"""Регулярный импорт проектов рынка Москвы и области из открытых справочников площадок.
+
+Запуск: python -m app.market_feed          (по расписанию раз в две недели)
+        python -m app.market_feed --dry    (только посчитать, базу не трогать)
+
+Сайт ЦИАН не обходим: берём один публичный файл со списком всех ЖК, который ЦИАН
+отдаёт для подачи фидов. Так же поступаем с Яндексом и Авито. Это три запроса за
+запуск, поэтому блокировок от защиты сайта (WAF) можно не бояться.
+
+- ЦИАН (newObjects/feed): название, адрес, корпуса, ID для ссылки.
+- Яндекс (newbuildings.tsv): сроки сдачи корпусов, по ним «строится» или «сдан».
+- Авито (New_developments.xml): застройщик.
+Застройщик может быть только на одной площадке, поэтому ЖК берём из всех трёх.
+Если лежит data/parser_library.json (выгрузка парсера конкурентного анализа), ЖК с лотами
+в продаже тоже идут на карту, даже без срока у Яндекса.
+На карту идут строящиеся и сданные за последние два года (продажи там ещё идут).
+Координат ни в одном справочнике нет: ищем адрес через Nominatim, ответы кешируются
+навсегда, так что долго идёт только первый запуск.
+Дальше всё делает cian_import.run: склейка с участками из канала и добавление новых.
+"""
+import json
+import logging
+import re
+import sys
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+import httpx
+
+from . import config, db
+from .cian_import import run
+from .geocode import _query
+from .normalize import name_key
+
+log = logging.getLogger("market_feed")
+
+SOURCES = {
+    "cian": "https://www.cian.ru/newObjects/feed/",
+    "yandex": "https://realty.yandex.ru/newbuildings.tsv",
+    "avito": "https://autoload.avito.ru/format/New_developments.xml",
+}
+REGIONS = {"Москва": "msk", "Московская область": "mo"}
+# Москва с Новой Москвой и вся область: вне рамки ответ геокодера не принимаем
+BBOX = (54.20, 35.10, 57.00, 40.25)
+ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4}
+
+
+def download(client: httpx.Client, name: str) -> bytes:
+    """Один запрос на источник; при отказе пауза и повтор, после трёх неудач запуск прерываем."""
+    for attempt in range(3):
+        try:
+            response = client.get(SOURCES[name], timeout=180)
+            if response.status_code == 200 and len(response.content) > 100_000:
+                log.info("%s: %.1f МБ", name, len(response.content) / 1e6)
+                return response.content
+            log.warning("%s: ответ %s, %s байт", name, response.status_code, len(response.content))
+        except httpx.HTTPError as error:
+            log.warning("%s: %s", name, error)
+        time.sleep(60 * (attempt + 1))
+    raise RuntimeError(f"справочник {name} не скачался, база не тронута")
+
+
+def region_of(text: str) -> str | None:
+    if "Московская обл" in text:
+        return "mo"
+    if "Москва" in text:
+        return "msk"
+    return None
+
+
+def key(name: str, region: str) -> str:
+    return f"{region}:{name_key(name)}"
+
+
+def parse_yandex(data: bytes) -> dict:
+    """ключ -> название, адрес, ссылка и сроки сдачи корпусов вида (год, квартал) или None, если срок неизвестен."""
+    out: dict[str, dict] = {}
+    for line in data.decode("utf-8", "replace").splitlines():
+        cols = line.split("\t")
+        if len(cols) < 8 or cols[0] != "Москва и МО":
+            continue
+        region = region_of(cols[5])
+        if not region:
+            continue
+        m = re.search(r"\b(IV|III|II|I) кв\. (20\d\d)", cols[4])
+        item = out.setdefault(key(cols[1], region), {"name": cols[1], "region": region, "id": cols[2], "url": cols[7],
+                                                       "address": re.sub(r"^Россия,\s*", "", cols[5]), "dues": []})
+        item["dues"].append((int(m[2]), ROMAN[m[1]]) if m else None)
+    return out
+
+
+def parse_avito(data: bytes) -> dict:
+    out = {}
+    for region in ET.fromstring(data).iter("Region"):
+        code = REGIONS.get(region.get("name") or "")
+        if not code:
+            continue
+        for city in region.iter("City"):
+            for obj in city.iter("Object"):
+                out[key(obj.get("name") or "", code)] = {
+                    "name": obj.get("name") or "", "region": code, "id": obj.get("id"), "developer": obj.get("developer"),
+                    "address": f"{region.get('name')}, {city.get('name')}, {obj.get('address') or ''}".replace("Москва, Москва,", "Москва,")}
+    return out
+
+
+def split_house(text: str) -> tuple[str | None, str | None]:
+    """«Василия Ощепкова, 1 (Корпус 1)» -> («Василия Ощепкова», «1»)."""
+    text = re.sub(r"\s*\(.*?\)", "", text or "").strip()
+    street, sep, house = text.rpartition(", ")
+    if not sep or not re.match(r"\d", house):
+        return None, None
+    return street, house
+
+
+def parse_cian(data: bytes) -> dict:
+    out = {}
+    for obj in ET.fromstring(data).findall("newobject"):
+        region = REGIONS.get(obj.findtext("region") or "")
+        name = (obj.findtext("name") or "").strip()
+        if not region or not name:
+            continue
+        houses = obj.findall("houses/house")
+        street, house = split_house(houses[0].findtext("name") if houses else "")
+        out[key(name, region)] = {
+            "name": name, "region": region, "id": obj.get("id"), "street": street, "house": house,
+            "address": (houses[0].findtext("address") if houses else None) or obj.findtext("address") or "",
+            "url": f"https://www.cian.ru/cat.php?deal_type=sale&engine_version=2&offer_type=flat&newobject%5B0%5D={obj.get('id')}"}
+    return out
+
+
+# Сданные дома ещё долго продаются: сданные за последние два с небольшим года тоже показываем.
+RECENT_YEARS = 2
+
+
+PARSER_FILE = config.DATA_DIR / "parser_library.json"
+
+
+def parser_selling() -> set[str]:
+    """ЖК, где парсер конкурентного анализа видел лоты в продаже: ключи по названию для Москвы и области."""
+    if not PARSER_FILE.exists():
+        return set()
+    rows = json.loads(PARSER_FILE.read_text(encoding="utf-8"))
+    out = set()
+    for r in rows:
+        if re.search(r"\d+\s*шт", r.get("Наличие лотов в продаже") or ""):
+            out |= {key(r.get("Проект") or "", "msk"), key(r.get("Проект") or "", "mo")}
+    return out
+
+
+def build_items(cian: dict, yandex: dict, avito: dict, selling: set[str] = frozenset()) -> list[dict]:
+    """Один ЖК может быть только на одной площадке, поэтому объединяем все три справочника.
+
+    Статус берём по срокам Яндекса. ЖК без сроков (есть только на ЦИАН или Авито) новыми точками
+    не добавляем: среди них много давно сданных. С участками из канала они всё равно склеятся.
+    """
+    now = datetime.now(timezone.utc)
+    current = (now.year, (now.month - 1) // 3 + 1)
+    recent = (now.year - RECENT_YEARS, 1)
+    items = []
+    for k in set(cian) | set(yandex) | set(avito):
+        c, y, a = cian.get(k), yandex.get(k), avito.get(k)
+        base = c or y or a
+        dues = y["dues"] if y else []
+        known = [d for d in dues if d]
+        built = bool(dues) and len(known) == len(dues) and max(known) < current
+        last = max(known) if known else None
+        deadline = f"{['', 'I', 'II', 'III', 'IV'][last[1]]} кв. {last[0]}" if last else None
+        if k in selling:          # парсер видел живые лоты: продажи идут, что бы ни было со сроками
+            status, skip = "в продаже, есть лоты", False
+        elif not dues:
+            status, skip = "срок неизвестен", True
+        elif built:
+            status, skip = f"сдан ({deadline}), продажи могут идти", last < recent
+        else:
+            status, skip = (f"строится, сдача {deadline}" if deadline else "строится"), False
+        street, house = (c["street"], c["house"]) if c else split_house(base["address"])
+        name = base["name"]
+        title = name if re.match(r"(ЖК|жк|дом|Дом|Квартал|МФК|КП)\b", name) else f"ЖК «{name}»"
+        items.append({
+            "id": c["id"] if c else (f"y{y['id']}" if y else f"a{a['id']}"),
+            "name": title, "developer": a["developer"] if a else None,
+            "status": status, "done": skip, "built": built, "deadline": deadline, "types": ["flats"],
+            "street": street, "house": house, "address": base["address"], "full_address": base["address"],
+            "district": None, "lat": None, "lon": None, "price": None,
+            "url": c["url"] if c else (y["url"] if y else None),
+            "sources": ", ".join(n for n, x in (("ЦИАН", c), ("Яндекс", y), ("Авито", a)) if x),
+        })
+    return items
+
+
+def locate(conn, client: httpx.Client, item: dict) -> None:
+    """Сначала адрес с домом, потом без дома. Принимаем только ответы внутри Москвы и области."""
+    tries = [item["full_address"]]
+    if item["house"]:
+        tries.append(item["full_address"].rsplit(",", 1)[0])
+    for query in tries:
+        try:
+            results = _query(conn, client, query)
+        except httpx.HTTPError as error:       # геокодер не ответил: объект подождёт следующего запуска
+            log.warning("геокодер: %s: %s", query, error)
+            time.sleep(30)
+            return
+        for result in results:
+            lat, lon = float(result["lat"]), float(result["lon"])
+            if BBOX[0] <= lat <= BBOX[2] and BBOX[1] <= lon <= BBOX[3]:
+                item["lat"], item["lon"] = lat, lon
+                addr = result.get("address", {})
+                item["district"] = addr.get("city_district") or addr.get("suburb") or addr.get("city") or addr.get("town")
+                return
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)   # не писать в журнал каждый запрос
+    dry = "--dry" in sys.argv
+    headers = {"User-Agent": config.USER_AGENT}
+    with httpx.Client(headers=headers, follow_redirects=True) as client:
+        cian = parse_cian(download(client, "cian"))
+        yandex = parse_yandex(download(client, "yandex"))
+        avito = parse_avito(download(client, "avito"))
+        items = build_items(cian, yandex, avito, parser_selling())
+        live = [i for i in items if not i["done"]]
+        log.info("ЖК Москвы и области: %s, на карту: %s (строятся %s, недавно сданы %s), с застройщиком: %s",
+                 len(items), len(live), sum(1 for i in live if not i["built"]), sum(1 for i in live if i["built"]),
+                 sum(1 for i in items if i["developer"]))
+        if dry:
+            print(json.dumps(live[:3], ensure_ascii=False, indent=1))
+            return
+        conn = db.connect()
+        for n, item in enumerate(live, 1):     # сданные не добавляются, координаты им не нужны
+            locate(conn, client, item)
+            if n % 200 == 0:
+                log.info("координаты: %s из %s", n, len(live))
+        result = run(conn, items)
+    review = result.pop("review")
+    log.info("итог: %s, спорных пар: %s", result, len(review))
+    (config.DATA_DIR / "market_review.txt").write_text("\n".join(review), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

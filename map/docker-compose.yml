@@ -1,0 +1,17 @@
+services:
+  web:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:${APP_PORT:-8090}:8000"
+    volumes:
+      - ./data:/srv/data
+    restart: unless-stopped
+
+  collector:
+    build: .
+    env_file: .env
+    command: ["python", "-m", "app.pipeline", "--loop"]
+    volumes:
+      - ./data:/srv/data
+    restart: unless-stopped
