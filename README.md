@@ -4,28 +4,33 @@
 
 ## Развёртывание с нуля на Ubuntu/Debian
 
-Ниже — самостоятельная установка портала и генератора. Карта проектов живёт в отдельном репозитории и в эти команды не входит. Нужны домен с A/AAAA-записью на сервер, Ubuntu 22.04+/Debian 12+, минимум 1 ГБ RAM (лучше 2 ГБ на время Chromium), root/sudo и открытые 80/443.
+Ниже — самостоятельная установка всей платформы из одного репозитория: портала, генератора фидов и карты проектов. Репозиторий `competitor-map` остаётся зеркалом карты и отдельной точкой её разработки, но для обычного развёртывания не нужен. Нужны домен с A/AAAA-записью на сервер, Ubuntu 22.04+/Debian 12+, минимум 1 ГБ RAM (лучше 2 ГБ на время Chromium), root/sudo и открытые 80/443.
 
 ### 1. Пакеты, пользователи и код
 
 ```bash
 sudo apt update
-sudo apt install -y git nginx certbot python3-certbot-nginx python3 python3-venv python3-pip sqlite3 ca-certificates
+sudo apt install -y git nginx certbot python3-certbot-nginx python3 python3-venv python3-pip sqlite3 rsync ca-certificates
 sudo useradd --system --home /opt/feed-platform/feedgen --shell /usr/sbin/nologin feedgen
 sudo useradd --system --home /opt/feed-platform/portal --shell /usr/sbin/nologin portal
+sudo useradd --system --home /opt/feed-platform/map --shell /usr/sbin/nologin competitor-map
 sudo mkdir -p /opt/feed-platform /etc/feed-platform
 sudo git clone https://github.com/OWNER/REPOSITORY.git /opt/feed-platform/source
-sudo mkdir -p /opt/feed-platform/feedgen /opt/feed-platform/portal
+sudo mkdir -p /opt/feed-platform/feedgen /opt/feed-platform/portal /opt/feed-platform/map
 sudo cp -a /opt/feed-platform/source/feedgen/. /opt/feed-platform/feedgen/
 sudo cp -a /opt/feed-platform/source/portal/. /opt/feed-platform/portal/
+sudo cp -a /opt/feed-platform/source/map/. /opt/feed-platform/map/
 sudo python3 -m venv /opt/feed-platform/feedgen/venv
 sudo /opt/feed-platform/feedgen/venv/bin/pip install -r /opt/feed-platform/source/deploy/requirements.txt
+sudo python3 -m venv /opt/feed-platform/map/venv
+sudo /opt/feed-platform/map/venv/bin/pip install -r /opt/feed-platform/map/requirements.txt
 sudo PLAYWRIGHT_BROWSERS_PATH=/opt/feed-platform/feedgen/browsers \
   /opt/feed-platform/feedgen/venv/bin/playwright install --with-deps chromium
 sudo mkdir -p /opt/feed-platform/feedgen/data/{drafts,feeds,jobs,pending} \
-  /opt/feed-platform/feedgen/public/g /opt/feed-platform/portal/data
+  /opt/feed-platform/feedgen/public/g /opt/feed-platform/portal/data /opt/feed-platform/map/data
 sudo chown -R feedgen:feedgen /opt/feed-platform/feedgen
 sudo chown -R portal:portal /opt/feed-platform/portal
+sudo chown -R competitor-map:competitor-map /opt/feed-platform/map
 ```
 
 Заменить `OWNER/REPOSITORY` на адрес репозитория. Для приватного репозитория использовать deploy key или GitHub token с read-only доступом, не вставлять токен в README или unit-файлы.
@@ -35,12 +40,14 @@ sudo chown -R portal:portal /opt/feed-platform/portal
 ```bash
 sudo cp /opt/feed-platform/source/deploy/feedgen.env.example /etc/feed-platform/feedgen.env
 sudo cp /opt/feed-platform/source/deploy/portal.env.example /etc/feed-platform/portal.env
+sudo cp /opt/feed-platform/source/map/.env.example /etc/feed-platform/map.env
 sudo chmod 600 /etc/feed-platform/*.env
 sudoedit /etc/feed-platform/feedgen.env
 sudoedit /etc/feed-platform/portal.env
+sudoedit /etc/feed-platform/map.env
 ```
 
-В `feedgen.env` обязательны публичный URL фидов и `GROQ_API_KEY` для распознавания нестандартных полей. `FEEDGEN_PROXIES` можно оставить пустым; синтаксис при нескольких прокси описан в `engine.py`. `PLAYWRIGHT_BROWSERS_PATH` должен совпадать с каталогом установки Chromium. В `portal.env` заменить домен и выбрать один почтовый вариант ниже. Файлы `.env`, база, каталоги `data`, браузеры и готовые фиды не коммитятся.
+В `feedgen.env` обязательны публичный URL фидов и `GROQ_API_KEY` для распознавания нестандартных полей. `FEEDGEN_PROXIES` можно оставить пустым; синтаксис при нескольких прокси описан в `engine.py`. `PLAYWRIGHT_BROWSERS_PATH` должен совпадать с каталогом установки Chromium. В `portal.env` заменить домен и выбрать один почтовый вариант ниже. В `map.env` обязательно задать `APP_PASSWORD`; `LLM_API_KEY` нужен для разбора свободного текста, а `PARSER_*` — только если подключается мастер-таблица. Файлы `.env`, ключ сервисного аккаунта, рабочие базы, браузеры и готовые фиды не коммитятся.
 
 ### 3. Почта
 
@@ -66,32 +73,44 @@ sudo bash -c 'set -a; source /etc/feed-platform/portal.env; \
 ```bash
 sudo cp /opt/feed-platform/source/deploy/*.service /etc/systemd/system/
 sudo cp /opt/feed-platform/source/deploy/feedgen-refresh.timer /etc/systemd/system/
+sudo cp /opt/feed-platform/map/deploy/*.service /opt/feed-platform/map/deploy/*.timer /etc/systemd/system/
 sudo cp /opt/feed-platform/source/deploy/nginx.conf.example /etc/nginx/sites-available/feed-platform
 sudo sed -i 's/example\.ru/ВАШ-ДОМЕН/g' /etc/nginx/sites-available/feed-platform
+MAP_AUTH=$(printf '%s' 'ЛОГИН_КАРТЫ:ПАРОЛЬ_КАРТЫ' | base64 -w0)
+sudo sed -i "s/MAP_BASIC_AUTH_BASE64/$MAP_AUTH/g" /etc/nginx/sites-available/feed-platform
 sudo ln -s /etc/nginx/sites-available/feed-platform /etc/nginx/sites-enabled/feed-platform
 sudo nginx -t
 sudo systemctl daemon-reload
-sudo systemctl enable --now portal feedgen feedgen-refresh.timer nginx
+sudo systemctl enable --now portal feedgen feedgen-refresh.timer \
+  competitor-map-web competitor-map-collector competitor-map-backup.timer \
+  competitor-map-market.timer nginx
+# Только если в map.env заполнен PARSER_SHEET_ID:
+sudo systemctl enable --now competitor-map-parser.timer
 sudo certbot --nginx -d ВАШ-ДОМЕН -d www.ВАШ-ДОМЕН
 ```
 
-Если `www` не используется, убрать его из nginx и certbot. После Certbot снова выполнить `sudo nginx -t && sudo systemctl reload nginx`. Публичным остаётся только `/feeds/g/`; `/feedgen/` защищён сессией через `auth_request`. Нельзя проксировать 8095 и 8096 напрямую наружу: приложения слушают localhost и доверяют пользовательским заголовкам только от nginx.
+`ЛОГИН_КАРТЫ` и `ПАРОЛЬ_КАРТЫ` должны совпадать с `APP_LOGIN` и `APP_PASSWORD` в `map.env`. Если `www` не используется, убрать его из nginx и certbot. После Certbot снова выполнить `sudo nginx -t && sudo systemctl reload nginx`. Публичным остаётся только `/feeds/g/`; `/feedgen/` и `/map/` защищены сессией через `auth_request`. Нельзя проксировать 8090, 8095 и 8096 напрямую наружу: приложения слушают localhost.
 
 ### 5. Первый суперадмин и проверка
 
 ```bash
 sudo -u portal env PORTAL_DATA=/opt/feed-platform/portal/data \
   python3 /opt/feed-platform/portal/app.py adduser admin@example.ru owner
-sudo systemctl status portal feedgen feedgen-refresh.timer --no-pager
+sudo systemctl status portal feedgen feedgen-refresh.timer competitor-map-web \
+  competitor-map-collector competitor-map-backup.timer competitor-map-market.timer \
+  competitor-map-parser.timer --no-pager
 curl -I https://ВАШ-ДОМЕН/
 curl -I https://ВАШ-ДОМЕН/feedgen/
-sudo journalctl -u portal -u feedgen -n 100 --no-pager
+curl -I https://ВАШ-ДОМЕН/map/
+sudo journalctl -u portal -u feedgen -u competitor-map-web -n 100 --no-pager
 cd /opt/feed-platform/source/feedgen && \
   /opt/feed-platform/feedgen/venv/bin/python -m unittest -v test_catalogs test_modern test_profitbase test_macro_catalog
 python3 /opt/feed-platform/source/portal/security_test.py https://ВАШ-ДОМЕН --site
+sudo /opt/feed-platform/map/venv/bin/pip install pytest
+cd /opt/feed-platform/map && /opt/feed-platform/map/venv/bin/python -m pytest -q
 ```
 
-Ожидается: главная отвечает, `/feedgen/` без сессии отправляет на вход, сервисы active, 65 тестов проходят. Затем войти, создать тестовый проект, проанализировать публичный каталог, собрать один YML и открыть его URL без авторизации.
+Ожидается: главная отвечает, `/feedgen/` и `/map/` без сессии отправляют на вход, сервисы active, тесты проходят. Затем войти, открыть карту, создать тестовый проект генератора, собрать один YML и открыть его публичный URL.
 
 ### 6. Обновление, резервная копия и перенос
 
@@ -99,16 +118,17 @@ python3 /opt/feed-platform/source/portal/security_test.py https://ВАШ-ДОМ�
 
 ```bash
 sudo tar -C /opt/feed-platform -czf /root/feed-platform-backup-$(date +%F).tgz \
-  portal/data feedgen/data feedgen/public
+  portal/data feedgen/data feedgen/public map/data map/seed
 cd /opt/feed-platform/source && sudo git pull --ff-only
 sudo rsync -a --delete --exclude data --exclude public --exclude venv --exclude browsers \
   feedgen/ /opt/feed-platform/feedgen/
 sudo rsync -a --delete --exclude data portal/ /opt/feed-platform/portal/
-sudo systemctl restart portal feedgen
-sudo systemctl is-active portal feedgen
+sudo rsync -a --delete --exclude data --exclude venv map/ /opt/feed-platform/map/
+sudo systemctl restart portal feedgen competitor-map-web competitor-map-collector
+sudo systemctl is-active portal feedgen competitor-map-web competitor-map-collector
 ```
 
-Для полного переноса нужны три набора: `portal/data` (пользователи, сессии, журнал), `feedgen/data` (проекты, спецификации, черновики, предупреждения) и `feedgen/public` (действующие файлы и картинки). Плюс отдельно перенести `/etc/feed-platform/*.env` защищённым каналом и заново выпустить TLS-сертификат. Восстанавливать архив следует при остановленных сервисах, затем вернуть владельцев `portal:portal` и `feedgen:feedgen` и запустить сервисы.
+Для полного переноса нужны `portal/data`, `feedgen/data`, `feedgen/public`, `map/data` и `map/seed`. Плюс отдельно перенести `/etc/feed-platform/*.env` и, если используется мастер-таблица, JSON-ключ сервисного аккаунта. TLS-сертификат выпускается заново. Восстанавливать архив следует при остановленных сервисах, затем вернуть владельцев `portal:portal`, `feedgen:feedgen` и `competitor-map:competitor-map`.
 
 ## Повторная выкладка на сервер
 
@@ -117,7 +137,21 @@ scp feedgen/*.py feedgen/index.html YOUR_SERVER:/opt/feed-platform/feedgen/
 ssh YOUR_SERVER systemctl restart feedgen
 scp portal/app.py YOUR_SERVER:/opt/feed-platform/portal/ && scp portal/web/* YOUR_SERVER:/opt/feed-platform/portal/web/
 ssh YOUR_SERVER systemctl restart portal
+rsync -a --delete --exclude data --exclude venv map/ YOUR_SERVER:/opt/feed-platform/map/
+ssh YOUR_SERVER systemctl restart competitor-map-web competitor-map-collector
 ```
+
+## Синхронизация карты с отдельным репозиторием
+
+Основное развёртывание берёт карту из папки `map/` этого репозитория. `competitor-map` остаётся зеркалом и удобным отдельным репозиторием для разработки карты. Чтобы история не расходилась, изменения карты сначала коммитятся и отправляются в `competitor-map`, затем подтягиваются сюда одним squash-коммитом:
+
+```bash
+git remote add competitor-map https://github.com/OWNER/competitor-map.git  # один раз
+git subtree pull --prefix=map competitor-map main --squash
+git push origin main
+```
+
+Если изменение было сделано прямо внутри `map/` общего репозитория, сначала перенеси тот же патч в `competitor-map`, а затем выполни `subtree pull`. Не используй две независимые реализации одного исправления: содержимое `map/` в обеих ветках должно совпадать.
 
 ## Что где работает
 
@@ -126,7 +160,7 @@ ssh YOUR_SERVER systemctl restart portal
 | Что | Адрес | Где на сервере |
 |---|---|---|
 | Генератор фидов | https://example.ru/feedgen/ | `/opt/feed-platform/feedgen/` |
-| Карта проектов | https://example.ru/map/ | `/opt/feed-platform/tools/map/` (код: репозиторий competitor-map) |
+| Карта проектов | https://example.ru/map/ | `/opt/feed-platform/map/` (копия также поддерживается в `competitor-map`) |
 | Главная, вход, кабинет | https://example.ru/ , /login , /app/ | `/opt/feed-platform/portal/` (сервис `portal`, порт 8096) |
 
 Вход по почте и паролю, сессия в cookie на 30 дней. nginx перед `/feedgen/` и `/map/` спрашивает портал (`auth_request /auth/check`) и передаёт инструментам `X-User-Id`, `X-User-Role`, `X-User-Grants`. Карте nginx сам подставляет её старый общий пароль, менять её код не пришлось. Фиды `/feeds/g/` открыты. Секреты лежат в `/etc/feed-platform/`, доступ админа в `ACCESS-feed-platform.txt` (в репозиторий не попадает).
@@ -176,6 +210,7 @@ ssh YOUR_SERVER systemctl restart portal
   - `schemas/`: XSD Циана (в оригинале ошибка на строке 354, исправлена) для проверки фида при сборке.
   - ИНН застройщика ищется в открытом ЕГРЮЛ по названию из справочника Авито.
 - `portal/`: портал. `app.py` (вход, роли, профиль, админка; только стандартная библиотека Python и SQLite), `web/` (главная, вход, сброс пароля, кабинет, общий `theme.css` и `theme.js` со светлой и тёмной темой).
+- `map/`: карта проектов, сборщик Telegram-постов, импорт мастер-таблицы, рыночные справочники, база и собственные systemd-таймеры. Та же папка зеркалируется в репозиторий `competitor-map`.
 - `design/`: `home-core.html` — исходник выбранной главной, `archive/` — остальные концепции, на сервер не выкладываются.
 
 ## Сеть
@@ -184,7 +219,7 @@ ssh YOUR_SERVER systemctl restart portal
 
 ## Дальше
 
-- Карта проектов в общем стиле и с двумя темами (код в отдельном репозитории); скрыть правку для не-админов.
+- Карта проектов включена в общий репозиторий; отдельный `competitor-map` остаётся зеркалом.
 - Машиноместа, кладовые и коммерция для Циана и Авито (нужны их шаблоны); загородные дома; фиды Директа для других ниш; обогащённые планировки.
 - При необходимости перенести проекты на отдельный сервер в нужной юрисдикции.
 
