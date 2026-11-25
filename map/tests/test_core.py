@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 
 os.environ["APP_PASSWORD"] = "secret"
@@ -170,4 +171,30 @@ def test_auto_verification_only_accepts_exact_locations(tmp_path, monkeypatch):
     result = verification.run(conn)
     assert result == {"checked": 6, "verified": 3, "remaining": 3}
     assert conn.execute("SELECT count(*) FROM plots WHERE verified = 1").fetchone()[0] == 3
+    conn.close()
+
+
+def test_domrf_import_matches_name_and_nearby_coordinates(tmp_path, monkeypatch):
+    from app import config, db, domrf_import
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(config, "SEED_PATH", tmp_path / "none.gz")
+    conn = db.connect()
+    conn.execute(
+        """INSERT INTO plots (key, zu_name, object_name, lat, lon, precision, source)
+           VALUES ('q', 'Магистральная, 1', 'QOOB', 55.7500, 37.5500, 'street', 'llm')"""
+    )
+    payload = {"asof": "2026-11-25", "count": 1, "rows": [{
+        "objId": 10, "objCommercNm": "КУБ", "rpdRegionCd": 77,
+        "objAddr": "г. Москва, Магистральная улица, 1", "shortAddr": "Москва, Магистральная, 1",
+        "latitude": 55.7505, "longitude": 37.5505, "objElemLivingCnt": 20,
+        "objFloorMax": 12, "objReady100PercDt": "2028-12-31",
+        "developer": {"shortName": "СЗ КУБ"},
+    }]}
+    dry = domrf_import.run(conn, payload, False)
+    assert dry["newly_verified"] == 1 and dry["coordinates_improved"] == 1
+    domrf_import.run(conn, payload, True)
+    row = conn.execute("SELECT * FROM plots").fetchone()
+    assert row["verified"] == 1 and row["precision"] == "domrf"
+    assert json.loads(row["fields"])["domrf"]["ids"] == [10]
     conn.close()

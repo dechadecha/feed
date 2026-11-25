@@ -32,7 +32,7 @@ const FIELD_LABELS = {
   metro: "Метро", status: "Формат",
 };
 const PRECISION_LABELS = {
-  house: "Точно по адресу", cian: "Точно, данные ЦИАН", near: "Рядом, тот же номер дома", street: "Примерно, по улице", manual: "Поставлено вручную", none: "Нет координат",
+  house: "Точно по адресу", cian: "Точно, данные ЦИАН", domrf: "Точно, данные ДОМ.РФ", near: "Рядом, тот же номер дома", street: "Примерно, по улице", manual: "Поставлено вручную", none: "Нет координат",
 };
 
 const state = {
@@ -457,10 +457,12 @@ function renderCard(p) {
   if (p.fields.domrf) {
     const d = p.fields.domrf;
     fact(facts, "ДОМ.РФ · проект", d.name);
-    fact(facts, "ДОМ.РФ · застройщик", d.developer);
-    fact(facts, "ДОМ.РФ · адрес", d.address);
+    fact(facts, "ДОМ.РФ · застройщик", d.developer || d.developers?.join("; "));
+    fact(facts, "ДОМ.РФ · адрес", d.address || d.addresses?.join("; "));
     fact(facts, "ДОМ.РФ · дома", d.buildings ? String(d.buildings) : null);
     fact(facts, "ДОМ.РФ · квартир", d.flats ? String(d.flats) : null);
+    fact(facts, "ДОМ.РФ · этажность", d.floors ? String(d.floors) : null);
+    fact(facts, "ДОМ.РФ · срок", d.deadline);
     fact(facts, "ДОМ.РФ · данные на", d.asof);
   }
   if (p.fields.verification?.reason) fact(facts, "Проверка", p.fields.verification.reason);
@@ -486,7 +488,7 @@ function renderCard(p) {
       stage,
       ...p.types.map((t) => el("span", { className: "badge", textContent: TYPE_LABELS[t] })),
       el("span", {
-        className: `badge${["house", "manual", "cian"].includes(p.precision) ? "" : " warn"}`,
+        className: `badge${["house", "manual", "cian", "domrf"].includes(p.precision) ? "" : " warn"}`,
         textContent: PRECISION_LABELS[p.precision],
       }),
       p.verified ? null : el("span", { className: "badge warn", textContent: "Не проверено" })),
