@@ -7,7 +7,7 @@ import time
 
 import httpx
 
-from . import config, db, geocode, telegram
+from . import config, db, geocode, telegram, verification
 from .extract import LimitReached, extract, mentions_address
 from .normalize import STAGES, name_key, plot_key
 
@@ -82,7 +82,10 @@ def upsert_object(conn, obj: dict, post: dict, method: str = "rules") -> int:
         ).lastrowid
     else:
         plot_id = row["id"]
-        if not row["verified"]:  # проверенное человеком не перезаписываем
+        verification_info = json.loads(row["fields"]).get("verification") or {}
+        # Автоматически подтверждённые карточки продолжаем обновлять новыми постами.
+        # Карточку, которую подтвердил редактор, не перезаписываем.
+        if not row["verified"] or verification_info.get("method") == "auto":
             conn.execute(
                 """UPDATE plots SET object_name = ?, name_status = ?, developer = ?, types = ?, stage = ?,
                        fields = ?, summary = ?, source = ? WHERE id = ?""",
@@ -173,6 +176,7 @@ def run_once() -> bool:
         log.info("новых постов: %s", collect(conn))
         backlog = process(conn)
         log.info("найдены координаты: %s", locate(conn))
+        log.info("автопроверка: %s", verification.run(conn))
         return backlog
     finally:
         conn.close()

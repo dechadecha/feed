@@ -51,7 +51,7 @@ def merge_duplicates(conn) -> int:
     return merged
 
 
-def merge_same_name(conn, meters: int = 1500) -> list[str]:
+def merge_same_name(conn, meters: int = 500) -> list[str]:
     """Один ЖК под русским и английским названием («Ракурс» и «Rakurs») или из разных источников.
 
     Склеиваем записи с одинаковым ключом названия, если они не дальше meters друг от друга
@@ -85,14 +85,22 @@ def merge_same_name(conn, meters: int = 1500) -> list[str]:
         keep = items[0]
         key = name_key(keep["object_name"])
         for other in items[1:]:
-            # проверенные человеком не склеиваем; записи из справочников площадок ставятся как
-            # проверенные автоматически, их склеивать можно
-            if keep["verified"] and other["verified"] and "cian" not in (keep["source"], other["source"]):
+            keep_verification = json.loads(keep["fields"]).get("verification") or {}
+            other_verification = json.loads(other["fields"]).get("verification") or {}
+            keep_manual = keep["verified"] and keep_verification.get("method") != "auto" and keep["source"] != "cian"
+            other_manual = other["verified"] and other_verification.get("method") != "auto" and other["source"] != "cian"
+            if keep_manual and other_manual:
                 continue
             far = (keep["lat"] is not None and other["lat"] is not None
                    and distance(keep["lat"], keep["lon"], other["lat"], other["lon"]) > meters)
             if far:
                 continue
+            if keep["lat"] is None or other["lat"] is None:
+                same_address = plot_key(keep["zu_name"]) == plot_key(other["zu_name"])
+                same_developer = (keep["developer"] and other["developer"]
+                                  and keep["developer"].lower() == other["developer"].lower())
+                if not same_address and not same_developer:
+                    continue
             _merge_into(conn, keep, other)
             keep = conn.execute("SELECT * FROM plots WHERE id = ?", (keep["id"],)).fetchone()
             merged.append(f"{other['object_name']} -> {keep['object_name']}")
@@ -168,18 +176,28 @@ def mark_registry(conn) -> int:
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     by_name = {item["key"]: item for item in registry["objects"]}
     marked = 0
-    for row in conn.execute("SELECT * FROM plots WHERE verified = 0 AND object_name IS NOT NULL").fetchall():
+    for row in conn.execute("SELECT * FROM plots WHERE hidden = 0 AND object_name IS NOT NULL").fetchall():
         item = by_name.get(name_key(row["object_name"]))
         if not item:
             continue
         fields = json.loads(row["fields"])
         fields["market"] = f"В реестре застройщиков: {item['name']}, на {registry['asof']}"
+        fields["domrf"] = {
+            "name": item["name"], "developer": item["developer"], "address": item["district"],
+            "deadline": item["deadline"], "flats": item["flats"], "buildings": item["buildings"],
+            "asof": registry["asof"],
+        }
+        fields.setdefault("verification", {
+            "status": "verified", "method": "auto", "source": "domrf",
+            "reason": "точное название найдено в выгрузке ЕИСЖС/наш.дом.рф",
+            "checked_at": registry["asof"],
+        })
         fields.setdefault("deadline", item["deadline"])
         if item["flats"]:
             fields.setdefault("flats", str(item["flats"]))
         stage = max(row["stage"], "construction", key=STAGES.index)
         conn.execute(
-            "UPDATE plots SET fields = ?, stage = ? WHERE id = ?",
+            "UPDATE plots SET fields = ?, stage = ?, verified = 1 WHERE id = ?",
             (json.dumps(fields, ensure_ascii=False), stage, row["id"]),
         )
         marked += 1
@@ -199,6 +217,9 @@ def main() -> None:
         for line in merged:
             log.info("склеено: %s", line)
         log.info("склеено по названию: %s", len(merged))
+        return
+    if "--registry" in sys.argv:     # только официальная выгрузка ЕИСЖС, без геокодирования
+        log.info("отмечено по реестру: %s", mark_registry(conn))
         return
     try:
         log.info("склеено дублей: %s", merge_duplicates(conn))

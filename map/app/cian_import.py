@@ -87,9 +87,15 @@ def apply_match(conn, row, item: dict, keys: list[str]) -> None:
         fields["deadline"] = item["deadline"]
     if item.get("price"):
         fields["price"] = item["price"]
+    exact = bool(short_address(item) or item.get("lat") is not None)
+    if exact:
+        fields["verification"] = {
+            "status": "verified", "method": "auto",
+            "reason": "объект сопоставлен со справочниками площадок и точным адресом",
+        }
     types = set(json.loads(row["types"])) | set(item["types"])
     types -= {"land"}
-    if types & {"flats", "apartments", "offices", "retail"}:
+    if types & {"flats", "apartments", "offices", "retail", "venues"}:
         types -= {"other_commercial"}
     # стадию меняем только по известному сроку: сдан — «сдан», строится — не ниже «продаж».
     # ЖК без срока (done=True как «не добавлять») стадию участка не трогает.
@@ -101,9 +107,10 @@ def apply_match(conn, row, item: dict, keys: list[str]) -> None:
         stage = max(row["stage"], "sales", key=STAGES.index)
     conn.execute(
         """UPDATE plots SET object_name = coalesce(object_name, ?), name_status = 'named',
-               developer = coalesce(developer, ?), fields = ?, types = ?, stage = ? WHERE id = ?""",
+               developer = coalesce(developer, ?), fields = ?, types = ?, stage = ?,
+               verified = CASE WHEN ? THEN 1 ELSE verified END WHERE id = ?""",
         (item["name"], item.get("developer"), json.dumps(fields, ensure_ascii=False),
-         json.dumps(sorted(types)), stage, row["id"]),
+         json.dumps(sorted(types)), stage, exact, row["id"]),
     )
     if item.get("lat") is not None and row["precision"] != "manual":
         conn.execute("UPDATE plots SET lat = ?, lon = ?, precision = 'cian' WHERE id = ?",

@@ -3,7 +3,7 @@ import re
 
 # Порядок важен: чем дальше стадия, тем выше ранг.
 STAGES = ["rumor", "land_sale", "concept", "permits", "construction", "sales", "commissioned"]
-TYPES = ["flats", "apartments", "offices", "retail", "other_commercial", "land"]
+TYPES = ["flats", "apartments", "offices", "retail", "venues", "other_commercial", "land"]
 NAME_STATUSES = ["named", "working", "none"]
 
 _STREET_WORDS = (
@@ -35,6 +35,7 @@ _TRANSLIT = dict(zip("абвгдежзийклмнопрстуфхцчшщъыь
 _EN_WORDS = {"tower": "tauer", "towers": "tauers", "one": "uan", "city": "siti", "house": "haus", "club": "klab",
              "hills": "hils", "hill": "hil", "square": "skver", "home": "hom", "life": "laif", "sky": "skai",
              "light": "lait", "time": "taim", "view": "viu", "new": "niu", "high": "hai", "prime": "praim",
+             "pride": "praid",
              "side": "said", "white": "vait", "line": "lain", "five": "faiv", "nine": "nain", "mont": "mon",
              "blanc": "blan", "green": "grin", "beach": "bich", "bay": "bei", "lake": "leik", "point": "point",
              "place": "pleis", "state": "steit", "house's": "haus", "residence": "rezidens", "residences": "rezidens"}
@@ -49,7 +50,7 @@ def _latin(word: str) -> str:
     word = "".join(_TRANSLIT.get(ch, ch) for ch in word)
     for a, b in _LATIN:
         word = word.replace(a, b)
-    return re.sub(r"(.)+", r"", word)          # двойные буквы: «Will» = «Вил»
+    return re.sub(r"(.)\1+", r"\1", word)          # двойные буквы: «Will» = «Вил»
 
 
 def name_key(name: str | None) -> str:

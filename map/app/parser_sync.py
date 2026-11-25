@@ -63,7 +63,7 @@ def main() -> None:
     path = config.DATA_DIR / "parser_library.json"
     data = json.dumps(rows, ensure_ascii=False)
     old = path.read_text(encoding="utf-8") if path.exists() else ""
-    if hashlib.sha1(data.encode()).digest() == hashlib.sha1(old.encode()).digest():
+    if "--force" not in sys.argv and hashlib.sha1(data.encode()).digest() == hashlib.sha1(old.encode()).digest():
         log.info("данные парсера не менялись (%s строк)", len(rows))
         return
     path.write_text(data, encoding="utf-8")

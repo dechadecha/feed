@@ -6,7 +6,7 @@ os.environ["APP_LOGIN"] = "konkurenty"
 os.environ["BASE_PATH"] = "/map"
 
 from app.extract import extract_rules
-from app.normalize import main_house, plot_key
+from app.normalize import main_house, name_key, plot_key
 from app.telegram import parse_page
 
 
@@ -16,6 +16,8 @@ def test_key_merges_spellings():
     assert plot_key("Большая Филёвская, 2") != plot_key("Большая Филёвская, 2Б")
     assert plot_key("5\u2011ая Магистральная, 15") == plot_key("5-ая Магистральная, 15")
     assert plot_key("Цветной, 30–32–34") == plot_key("Цветной, 30 32 34")
+    assert name_key("ЖК PRIDE") == name_key("ЖК «Прайд»")
+    assert name_key("Will Towers") == name_key("Вил Тауэрс")
 
 
 def test_main_house():
@@ -38,6 +40,11 @@ def test_rules_extract_address_and_alias():
     assert obj["stage"] == "permits"
     assert "flats" in obj["types"]
     assert obj["fields"]["area"].startswith("138")
+
+
+def test_rules_extract_venue():
+    [obj] = extract_rules("На ЗУ «Тверская, 10» откроется новый конференц-зал и площадка для мероприятий.")
+    assert "venues" in obj["types"]
 
 
 def test_developer_spellings():
@@ -140,8 +147,27 @@ def test_market_import(tmp_path, monkeypatch):
     assert len(result["review"]) == 1
     plot = conn.execute("SELECT * FROM plots WHERE zu_name LIKE '%Лёвшинский, 7'").fetchone()
     assert plot["object_name"] == "ЖК Стендаль" and plot["stage"] == "sales" and plot["precision"] == "cian"
+    assert plot["verified"] == 1
     assert "land" not in plot["types"]
     again = cian_import.run(conn, [_item(), far, near_other, done])
     assert (again["matched"], again["added"]) == (3, 0)
     assert conn.execute("SELECT count(*) FROM plots").fetchone()[0] == 3
+    conn.close()
+
+
+def test_auto_verification_only_accepts_exact_locations(tmp_path, monkeypatch):
+    from app import config, db, verification
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "t.db")
+    monkeypatch.setattr(config, "SEED_PATH", tmp_path / "none.gz")
+    conn = db.connect()
+    for n, precision in enumerate(("house", "cian", "manual", "street", "near", "none"), 1):
+        conn.execute(
+            "INSERT INTO plots (key, zu_name, precision, source) VALUES (?, ?, ?, 'llm')",
+            (f"p{n}", f"Объект {n}", precision),
+        )
+    conn.commit()
+    result = verification.run(conn)
+    assert result == {"checked": 6, "verified": 3, "remaining": 3}
+    assert conn.execute("SELECT count(*) FROM plots WHERE verified = 1").fetchone()[0] == 3
     conn.close()

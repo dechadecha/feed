@@ -14,7 +14,7 @@ import re
 import sys
 
 from . import db
-from .normalize import developer_name as short_developer, name_key
+from .normalize import developer_name as short_developer, name_key, name_keys
 
 log = logging.getLogger("parser_import")
 
@@ -84,9 +84,9 @@ def run(conn, rows: list[dict]) -> dict:
         if slug:
             by_url.setdefault(slug, p)
         if p["object_name"]:
-            k = name_key(p["object_name"])
-            by_name.setdefault(k, p)
-            keys.append((k, p))
+            for k in name_keys(p["object_name"]):
+                by_name.setdefault(k, p)
+                keys.append((k, p))
 
     def by_part(key):
         """«Ильинка 3/8» внутри «Клубные особняки «Ильинка 3/8»»: только если такой объект один."""
@@ -104,7 +104,10 @@ def run(conn, rows: list[dict]) -> dict:
             result["skipped"] += 1
             continue
         slug = cian_slug(r.get("ЦИАН URL") or r.get("Источник ЦИАН") or "")
-        row = (by_url.get(slug) if slug else None) or by_name.get(name_key(name)) or by_part(name_key(name))
+        candidates = [by_name.get(k) for k in name_keys(name)]
+        row = ((by_url.get(slug) if slug else None)
+               or next((candidate for candidate in candidates if candidate is not None), None)
+               or by_part(name_key(name)))
         if row is None:
             result["not_found"].append(name)
             continue

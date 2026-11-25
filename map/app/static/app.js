@@ -14,12 +14,13 @@ const TYPE_LABELS = {
   apartments: "Апартаменты",
   offices: "Офисы",
   retail: "Торговля",
+  venues: "Площадки и конференц-залы",
   other_commercial: "Другая коммерция",
   land: "Земельные участки",
 };
 const TYPE_TREE = [
   { label: "Жилая", children: ["flats", "apartments"] },
-  { label: "Коммерческая", children: ["offices", "retail", "other_commercial"] },
+  { label: "Коммерческая", children: ["offices", "retail", "venues", "other_commercial"] },
   { label: null, children: ["land"] },
 ];
 const CLUSTER_MAX_ZOOM = 12;
@@ -453,6 +454,16 @@ function renderCard(p) {
   fact(facts, "Район", p.district);
   fact(facts, "Координаты", p.lat !== null ? `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}` : null);
   Object.entries(FIELD_LABELS).forEach(([key, label]) => fact(facts, label, p.fields[key]));
+  if (p.fields.domrf) {
+    const d = p.fields.domrf;
+    fact(facts, "ДОМ.РФ · проект", d.name);
+    fact(facts, "ДОМ.РФ · застройщик", d.developer);
+    fact(facts, "ДОМ.РФ · адрес", d.address);
+    fact(facts, "ДОМ.РФ · дома", d.buildings ? String(d.buildings) : null);
+    fact(facts, "ДОМ.РФ · квартир", d.flats ? String(d.flats) : null);
+    fact(facts, "ДОМ.РФ · данные на", d.asof);
+  }
+  if (p.fields.verification?.reason) fact(facts, "Проверка", p.fields.verification.reason);
   fact(facts, "Заметки", p.notes);
 
   const events = el("ol", { className: "timeline" }, ...p.events.map((e) => el("li", {},
