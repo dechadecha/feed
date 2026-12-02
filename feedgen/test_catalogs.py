@@ -87,6 +87,30 @@ class CatalogTests(unittest.TestCase):
                            {'url': a, 'kind': 'api', 'path': 'results'})
         self.assertEqual(len(actual), 6)
 
+    def test_nested_laravel_pagination(self):
+        a = BASE + '/api/v1/buildings/flats?limit=3&page=1'
+        b = a.replace('page=1', 'page=2')
+        source = {'url': a, 'kind': 'api', 'path': 'data.data'}
+        actual = self.load({
+            a: {'data': {'total': 4, 'currentPage': 1, 'lastPage': 2, 'data': rows()}},
+            b: {'data': {'total': 4, 'currentPage': 2, 'lastPage': 2, 'data': rows(3, 1)}},
+        }, source)
+        self.assertEqual(len(actual), 4)
+        self.assertTrue(source['pagination_confirmed'])
+
+    def test_nuxt_hydration_query_is_applied_to_matching_api(self):
+        values = [['ShallowReactive', 1], {'data': 2}, {'page:buildings.flats': 3},
+                  {'query': 4}, {'limit': 5, 'page': 6, 'city[]': 7}, 12, 3, [8], 1]
+        html = ('<script id="__NUXT_DATA__" type="application/json">' +
+                json.dumps(values) + '</script>')
+        urls = engine.hydration_api_urls(
+            BASE + '/buildings/search/flats/spb', html,
+            [BASE + '/api/v1/buildings/flats', BASE + '/api/v1/news'])
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(urls[0]).query)
+        self.assertEqual(query['limit'], ['100'])
+        self.assertEqual(query['page'], ['1'])
+        self.assertEqual(query['city[]'], ['1'])
+
     def test_offset(self):
         a = BASE + '/api/flats/?limit=3&offset=0'
         actual = self.load({a: {'results': rows(), 'total': 4},
@@ -140,6 +164,12 @@ class CatalogTests(unittest.TestCase):
         js = 'function x(){var a="/data.json";return a}'
         self.assertIn(BASE + '/custom/json/data.json', catalogs.endpoint_urls(BASE, [html, js]))
         self.assertIn(BASE + '/another/data.json', catalogs.endpoint_urls(BASE, ['{"JSON_FOLDER":"/another"}', js]))
+
+    def test_matching_catalog_endpoint_wins_large_bundle_budget(self):
+        noise = ''.join(f'"/api/v1/news/{n}",' for n in range(50))
+        urls = catalogs.endpoint_urls(BASE + '/buildings/search/flats/spb',
+                                      [noise + '"/api/v1/buildings/flats"'])
+        self.assertIn(BASE + '/api/v1/buildings/flats', urls)
 
     def test_external_scripts_and_endpoints_excluded(self):
         html = ('<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'

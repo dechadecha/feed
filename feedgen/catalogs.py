@@ -136,7 +136,23 @@ def endpoint_urls(page_url, documents):
     joined = [urljoin(page_url, folder.rstrip('/') + name)
               for folder in dict.fromkeys(folders) for name in dict.fromkeys(files)
               if related_site(page_url, urljoin(page_url, folder))]
-    return list(dict.fromkeys(joined + urls))[:40]
+    result = list(dict.fromkeys(joined + urls))
+    page_words = set(re.findall(r'[a-z]+', urlsplit(page_url).path.lower()))
+    catalog_words = {'flat', 'flats', 'apartment', 'apartments', 'commercial',
+                     'commercials', 'parking', 'parkings', 'storeroom',
+                     'storerooms', 'property', 'properties', 'lot', 'lots', 'units'}
+
+    def priority(url):
+        words = set(re.findall(r'[a-z]+', urlsplit(url).path.lower()))
+        if words & page_words & catalog_words:
+            return 0
+        if words & catalog_words:
+            return 1
+        return 2
+
+    # В больших bundle первыми часто перечислены новости и служебные методы.
+    # Каталог текущего раздела должен попасть в ограниченный бюджет проверки.
+    return sorted(result, key=priority)[:40]
 
 
 def script_urls(page_url, html):
@@ -240,6 +256,9 @@ def next_page(payload, current_url, received, page_size, state=None):
         if isinstance(payload.get(key), dict):
             containers.insert(0, payload[key])
     if isinstance(payload.get('data'), dict):
+        # Laravel и похожие API кладут total/currentPage/lastPage прямо в data,
+        # рядом с вложенным массивом data.
+        containers.insert(0, payload['data'])
         for key in ('pagination', 'meta'):
             if isinstance(payload['data'].get(key), dict):
                 containers.insert(0, payload['data'][key])
@@ -276,7 +295,7 @@ def next_page(payload, current_url, received, page_size, state=None):
                 query['pagination'] = json.dumps(safe, ensure_ascii=False,
                                                  separators=(',', ':'))
                 return urlunsplit(parts._replace(query=urlencode(query))), total
-    pages = next((c[k] for c in containers for k in ('pages', 'total_pages', 'last_page', 'pageCount')
+    pages = next((c[k] for c in containers for k in ('pages', 'total_pages', 'last_page', 'lastPage', 'pageCount')
                   if isinstance(c.get(k), int)), None)
     if pages is not None:
         state['pages'] = pages
@@ -288,6 +307,7 @@ def next_page(payload, current_url, received, page_size, state=None):
         if current < pages:
             query['page'] = str(current + 1)
             return urlunsplit(parts._replace(query=urlencode(query))), total
+        state['confirmed'] = True
         return None, total
     if total is not None and received < total and page_size:
         if 'offset' in query:

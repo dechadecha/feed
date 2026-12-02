@@ -296,6 +296,59 @@ def api_urls(page_url, html):
     return urls[:30]
 
 
+def hydration_api_urls(page_url, html, urls):
+    """Соединяем публичный API из bundle с фильтрами Nuxt hydration."""
+    nouns = ('flats', 'apartments', 'commercials', 'parkings', 'storerooms',
+             'properties', 'lots', 'units')
+    page_words = set(re.findall(r'[a-z]+', urllib.parse.urlsplit(page_url).path.lower()))
+    queries = []
+
+    def visit(value, depth=0):
+        if depth > 12:
+            return
+        if isinstance(value, dict):
+            query = value.get('query')
+            if isinstance(query, dict) and any(key in query for key in ('page', 'limit', 'offset')):
+                safe = {}
+                for key, item in query.items():
+                    if item is None or item == []:
+                        continue
+                    if type(item) in (str, int, float, bool):
+                        safe[key] = item
+                    elif isinstance(item, list) and all(type(x) in (str, int, float, bool) for x in item):
+                        safe[key] = item
+                if safe:
+                    if type(safe.get('limit')) is int and safe['limit'] < 100:
+                        safe['limit'] = 100
+                    if 'page' in safe:
+                        safe['page'] = 1
+                    if 'offset' in safe:
+                        safe['offset'] = 0
+                    queries.append(safe)
+            for item in value.values():
+                if isinstance(item, (dict, list)):
+                    visit(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value[:500]:
+                if isinstance(item, (dict, list)):
+                    visit(item, depth + 1)
+
+    for payload in modern.embedded_payloads(html):
+        visit(payload)
+    if not queries:
+        return []
+    result = []
+    for url in urls:
+        parts = urllib.parse.urlsplit(url)
+        endpoint = parts.path.rstrip('/').rsplit('/', 1)[-1].lower()
+        if endpoint not in nouns or not ({endpoint, endpoint.rstrip('s')} & page_words):
+            continue
+        for query in queries:
+            result.append(urllib.parse.urlunsplit(parts._replace(
+                query=urllib.parse.urlencode(query, doseq=True))))
+    return list(dict.fromkeys(result))
+
+
 def records_in(payload):
     """Самый длинный подходящий список внутри ответа API и путь к нему."""
     best, best_path = [], None
@@ -1150,6 +1203,7 @@ def discover(page_url):
         log(f'Каталог Profitbase: {len(records)} квартир в продаже')
         return pb_source, records, html
     explicit_urls = modern.data_urls(final, html) + catalogs.endpoint_urls(final, documents)
+    explicit_urls = hydration_api_urls(final, html, explicit_urls) + explicit_urls
     evidence = '\n'.join(documents)
     urls = list(dict.fromkeys(explicit_urls + api_urls(final, html)))
     incomplete = []
