@@ -296,6 +296,22 @@ def html_pagination(html):
     return None
 
 
+def catalog_counts(html):
+    """Явные счётчики каталога; рекламные числа без слов «найдено/доступно» не берём."""
+    plain = re.sub(r'<[^>]+>', ' ', html_text(html))
+    plain = re.sub(r'\s+', ' ', plain)
+    patterns = (
+        r'(?:найдено|доступно|в\s+продаже|показано)\D{0,35}(\d{1,5})\s*'
+        r'(?:квартир|апартамент|лот|объект|помещен)',
+        r'(\d{1,5})\s*(?:квартир|апартамент|лот|объект|помещен)\w*\s*'
+        r'(?:найдено|доступно|в\s+продаже)',
+        r'(?:found|available|for\s+sale)\D{0,35}(\d{1,5})\s*'
+        r'(?:flats?|apartments?|lots?|units?|properties)',
+    )
+    return {int(value) for pattern in patterns for value in re.findall(pattern, plain, re.I)
+            if 0 < int(value) <= MAX_LOTS}
+
+
 def load_paged_html(source, first_html=None, first_records=None):
     """Собираем все серверные страницы Next.js и сверяем заявленное количество."""
     records, seen = [], set()
@@ -447,6 +463,7 @@ def dig(obj, path):
 def load_api(source, first=None):
     """Читаем массивы и словари, не выдаём оборванную пагинацию за полный каталог."""
     url, records, visited, signatures = source['url'], [], set(), set()
+    source.pop('pagination_confirmed', None)
     pagination = {}
     try:
         for _ in range(100):
@@ -495,6 +512,14 @@ def load_api(source, first=None):
                     raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
                 if pagination.get('confirmed'):
                     source['pagination_confirmed'] = True
+                elif source.get('count_evidence') and source.get('page_url'):
+                    page = text_of(fetch(source['page_url'], accept='text/html,*/*')[0])
+                    counts = catalog_counts(page)
+                    if len(records) in counts:
+                        source['pagination_confirmed'] = True
+                    elif counts:
+                        raise catalogs.CatalogError(
+                            f'API отдал {len(records)} лотов, а страница сообщает {sorted(counts)}')
                 return catalogs.normalize(records, source)
             if not part or len(records) >= MAX_LOTS:
                 raise catalogs.CatalogError('Каталог не загружен целиком: пустая страница или лимит лотов')
@@ -1352,6 +1377,9 @@ def discover(page_url):
             if source.get('schema') == 'hydra' and not recs:
                 raise FeedError('Полный каталог не вернул ни одного лота в продаже')
             log(f'API {urllib.parse.urlsplit(url).path}: {len(recs)} записей')
+            if (not source.get('pagination_confirmed') and len(recs) in catalog_counts(html)):
+                source['count_evidence'] = True
+                source['pagination_confirmed'] = True
             if len(recs) > len(best[1]) or (recs and source.get('schema') == 'hydra'):
                 best = source, recs
             page_terms = {word.rstrip('s') for word in re.findall(

@@ -215,6 +215,18 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(result), 3)
         self.assertTrue(source['pagination_confirmed'])
 
+    def test_array_without_total_is_confirmed_by_live_page_counter(self):
+        api = BASE + '/api/flats'
+        page = BASE + '/flats'
+        source = {'kind': 'api', 'url': api, 'path': '', 'page_url': page,
+                  'count_evidence': True}
+        responses = {api: rows(), page: '<div>Найдено 3 квартиры</div>'}
+        with patch.object(engine, 'fetch', side_effect=fake_fetch(responses)):
+            result = engine.load_api(source)
+        self.assertEqual(len(result), 3)
+        self.assertTrue(source['pagination_confirmed'])
+        self.assertEqual(engine.catalog_counts('<b>В продаже: 27 апартаментов</b>'), {27})
+
     def test_new_endpoint_from_config_and_script_on_arbitrary_host(self):
         html = '<script>config={JSON_FOLDER:"\\u002Fcustom\\u002Fjson"}</script>'
         js = 'function x(){var a="/data.json";return a}'
