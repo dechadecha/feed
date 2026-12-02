@@ -103,6 +103,17 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(actual), 4)
         self.assertTrue(source['pagination_confirmed'])
 
+    def test_camel_case_total_pages(self):
+        a = BASE + '/api/v3/flats?limit=3&page=1'
+        b = a.replace('page=1', 'page=2')
+        source = {'url': a, 'kind': 'api', 'path': 'items'}
+        actual = self.load({
+            a: {'total': 4, 'page': 1, 'totalPages': 2, 'items': rows()},
+            b: {'total': 4, 'page': 2, 'totalPages': 2, 'items': rows(3, 1)},
+        }, source)
+        self.assertEqual(len(actual), 4)
+        self.assertTrue(source['pagination_confirmed'])
+
     def test_nuxt_hydration_query_is_applied_to_matching_api(self):
         values = [['ShallowReactive', 1], {'data': 2}, {'page:buildings.flats': 3},
                   {'query': 4}, {'limit': 5, 'page': 6, 'city[]': 7}, 12, 3, [8], 1]
@@ -167,6 +178,12 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(mapping['price'], 'actual_price')
         self.assertEqual(mapping['plan'], 'big_layout_png')
 
+    def test_pre_discount_price_is_old_price(self):
+        mapping = engine.guess_map(['_id', 'price', 'preDiscountPrice', 'discount',
+                                    'area', 'rooms', 'plan'])
+        self.assertEqual(mapping['price'], 'price')
+        self.assertEqual(mapping['oldprice'], 'preDiscountPrice')
+
     def test_incomplete_and_repeating_pages_fail(self):
         a = BASE + '/api/flats/'
         cases = [{a: {'results': rows(), 'total': 20}},
@@ -188,6 +205,12 @@ class CatalogTests(unittest.TestCase):
         urls = catalogs.endpoint_urls(BASE + '/buildings/search/flats/spb',
                                       [noise + '"/api/v1/buildings/flats"'])
         self.assertIn(BASE + '/api/v1/buildings/flats', urls)
+
+    def test_api_root_and_catalog_route_are_composed(self):
+        urls = catalogs.endpoint_urls(BASE + '/flats/list', [
+            'baseURL:"/api/v3"; const routes={list:"/flats",all:"/flats/all"}'
+        ])
+        self.assertIn(BASE + '/api/v3/flats?limit=100&page=1', urls)
 
     def test_external_scripts_and_endpoints_excluded(self):
         html = ('<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'

@@ -113,10 +113,13 @@ def idalite_source(page_url, html):
 
 def endpoint_urls(page_url, documents):
     """Явные JSON/API-адреса и JSON_FOLDER + имя файла из скрипта."""
-    urls, folders, files = [], [], []
+    urls, folders, files, api_roots, catalog_paths = [], [], [], [], []
     for document in documents:
         text = decoded(document)
         folders += re.findall(r'\bJSON_FOLDER["\']?\s*:\s*["\']([^"\']+)["\']', text)
+        api_roots += re.findall(r'["\'`]((?:https?://[^"\'`\s]+)?/api/v\d+)["\'`]', text, re.I)
+        catalog_paths += re.findall(
+            r'["\'`](/(?:flats?|apartments?|properties|lots?|units)(?:/all)?)["\'`]', text, re.I)
         for value in re.findall(r'["\'`]((?:/|https?://)[^"\'`\s<>]{1,300})["\'`]', text):
             value = unescape(value)
             if value.startswith('/') and re.fullmatch(r'/[\w.-]+\.json', value):
@@ -136,7 +139,15 @@ def endpoint_urls(page_url, documents):
     joined = [urljoin(page_url, folder.rstrip('/') + name)
               for folder in dict.fromkeys(folders) for name in dict.fromkeys(files)
               if related_site(page_url, urljoin(page_url, folder))]
-    result = list(dict.fromkeys(joined + urls))
+    composed = []
+    for root in dict.fromkeys(api_roots):
+        root = urljoin(page_url, root)
+        for path in dict.fromkeys(catalog_paths):
+            url = root.rstrip('/') + '/' + path.lstrip('/')
+            if related_site(page_url, url):
+                parts = urlsplit(url)
+                composed.append(urlunsplit(parts._replace(query=urlencode({'limit': 100, 'page': 1}))))
+    result = list(dict.fromkeys(composed + joined + urls))
     page_words = set(re.findall(r'[a-z]+', urlsplit(page_url).path.lower()))
     catalog_words = {'flat', 'flats', 'apartment', 'apartments', 'commercial',
                      'commercials', 'parking', 'parkings', 'storeroom',
@@ -298,7 +309,7 @@ def next_page(payload, current_url, received, page_size, state=None):
                 query['pagination'] = json.dumps(safe, ensure_ascii=False,
                                                  separators=(',', ':'))
                 return urlunsplit(parts._replace(query=urlencode(query))), total
-    pages = next((c[k] for c in containers for k in ('pages', 'total_pages', 'last_page', 'lastPage', 'pageCount')
+    pages = next((c[k] for c in containers for k in ('pages', 'total_pages', 'totalPages', 'last_page', 'lastPage', 'pageCount')
                   if isinstance(c.get(k), int)), None)
     if pages is not None:
         state['pages'] = pages
@@ -321,6 +332,8 @@ def next_page(payload, current_url, received, page_size, state=None):
             # total без контракта пагинации недостаточно, чтобы угадывать URL.
             raise CatalogError('Каталог отдал только часть лотов без ссылки на следующую страницу')
         return urlunsplit(parts._replace(query=urlencode(query))), total
+    if total is not None and received >= total:
+        state['confirmed'] = True
     return None, total
 
 

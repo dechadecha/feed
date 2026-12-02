@@ -1322,8 +1322,8 @@ def load_records(spec):
 
 HINTS = {
     'id': r'^(uid|uuid|id|guid|code)$',
-    'price': r'discount.*(price|cost)|(price|cost).*discount|actual_?(price|cost)|total_cost|цена',
-    'oldprice': r'original_price|old_?price|base_?price|^total_cost$|^price$',
+    'price': r'^(discount(?:ed)?|sale|final|real|actual)_?(price|cost)$|^(price|cost)_?(discounted|sale|final)$|total_cost|цена',
+    'oldprice': r'original_price|old_?price|base_?price|pre_?discount_?(price|cost)|^total_cost$',
     'area': r'^(area|square|total_area|area_total)$|площ',
     'rooms': r'^(rooms?|room_count|rooms_count|bedrooms)$|комнат',
     'floor': r'^(floor|floor_number|floor\.number)$|этаж',
@@ -1345,7 +1345,7 @@ NORM_HINTS = {
     'id': [r'^(guid|uuid|uid|id|property_?id|flat_?id|object_?id|external_?id)$', r'(^|_)(guid|uuid)$', r'(^|_)id$'],
     'price': [r'^(actual|discount|sale|final|real)_?(price|cost)$', r'^(price|cost)$',
               r'^total_?(cost|price)$', r'(^|_)price$', r'cost$', r'цена|стоим'],
-    'oldprice': [r'^(old|base|original|full)_?(price|cost)$', r'без_?скидк'],
+    'oldprice': [r'^(old|base|original|full|pre_?discount)_?(price|cost)$', r'без_?скидк'],
     'area': [r'^(whole_)?(project_)?(total_)?(area|square)(_total)?$', r'whole.*area|total.*area|area_total|общ.*площ',
              r'^(area|square|sq)$', r'площ'],
     'rooms': [r'^(rooms?|room_?count|rooms_?count|number_?rooms|rooms_?number|bedrooms|rooms_?amount)$', r'комнат'],
