@@ -434,6 +434,90 @@ def records_in(payload):
     return best_path, best
 
 
+def partial_records_in(payload):
+    """Список с устойчивым ID и полезными полями, даже если цены/площади разнесены по API."""
+    best = (None, [])
+    identity = re.compile(r'^(?:id|uuid|guid|flat_?id|apartment_?id|unit_?id|property_?id|object_?id)$', re.I)
+    useful = re.compile(r'price|cost|area|square|plan|layout|image|photo|building|house|section|floor|url|href', re.I)
+    for path, rows in lists_in(payload):
+        if len(rows) < 2:
+            continue
+        keys = set(rows[0])
+        id_key = next((key for key in keys if identity.search(str(key))), None)
+        if (id_key and all(row.get(id_key) not in (None, '') for row in rows)
+                and len({str(row[id_key]) for row in rows}) == len(rows)
+                and any(useful.search(str(key)) for key in keys if key != id_key)
+                and len(rows) > len(best[1])):
+            best = path, rows
+    return best
+
+
+def join_fields(left, right):
+    """Находим пару ID-полей с почти полным пересечением, не используя номер квартиры."""
+    rx = re.compile(r'^(?:id|uuid|guid|flat_?id|apartment_?id|unit_?id|property_?id|object_?id)$', re.I)
+    left_keys = [key for key in left[0] if rx.search(norm_key(str(key)))] if left else []
+    right_keys = [key for key in right[0] if rx.search(norm_key(str(key)))] if right else []
+    best = None
+    for lk in left_keys:
+        lv = {str(row.get(lk)) for row in left if row.get(lk) not in (None, '')}
+        if len(lv) != len(left):
+            continue
+        for rk in right_keys:
+            rv = {str(row.get(rk)) for row in right if row.get(rk) not in (None, '')}
+            if len(rv) != len(right):
+                continue
+            overlap = len(lv & rv)
+            needed = max(2, int(min(len(lv), len(rv)) * 0.8 + 0.999))
+            if overlap >= needed and (best is None or overlap > best[0]):
+                best = overlap, lk, rk
+    return best[1:] if best else None
+
+
+def merge_component_records(primary, addons):
+    """Дополняем основной полный каталог, не перезаписывая его существующие значения."""
+    merged = [dict(row) for row in primary]
+    joins, used_sources = [], []
+    for source, rows in addons:
+        pair = join_fields(merged, rows)
+        if not pair:
+            continue
+        left_key, right_key = pair
+        index = {str(row[right_key]): row for row in rows}
+        changed = 0
+        for row in merged:
+            addon = index.get(str(row.get(left_key)))
+            if not addon:
+                continue
+            for key, value in addon.items():
+                if key == right_key or value in (None, '', [], {}):
+                    continue
+                if row.get(key) in (None, '', [], {}):
+                    row[key] = value
+                    changed += 1
+        if changed:
+            joins.append({'primary_key': left_key, 'addon_key': right_key})
+            used_sources.append(source)
+    return merged, used_sources, joins
+
+
+def load_composite(source):
+    """Повторяем сохранённое безопасное объединение нескольких публичных источников."""
+    primary = load_records({'source': source['primary']})
+    addons = [(item, load_records({'source': item})) for item in source.get('addons', [])]
+    merged = [dict(row) for row in primary]
+    for item, join, (_, rows) in zip(source.get('addons', []), source.get('joins', []), addons):
+        index = {str(row.get(join['addon_key'])): row for row in rows
+                 if row.get(join['addon_key']) not in (None, '')}
+        for row in merged:
+            addon = index.get(str(row.get(join['primary_key'])))
+            if addon:
+                for key, value in addon.items():
+                    if key != join['addon_key'] and value not in (None, '', [], {}) and row.get(key) in (None, '', [], {}):
+                        row[key] = value
+    source['pagination_confirmed'] = bool(source['primary'].get('pagination_confirmed'))
+    return merged
+
+
 def graphql_records_in(payload):
     """Страницы GraphQL бывают маленькими: две записи и даже одна на последней странице."""
     best, best_path = [], None
@@ -1400,7 +1484,7 @@ def discover(page_url):
     explicit_urls = hydration_api_urls(final, html, explicit_urls) + explicit_urls
     evidence = '\n'.join(documents)
     urls = list(dict.fromkeys(explicit_urls + api_urls(final, html)))
-    incomplete = []
+    incomplete, api_parts = [], []
     for source in modern.graphql_sources(final, documents):
         time.sleep(0.15)
         try:
@@ -1410,6 +1494,7 @@ def discover(page_url):
             log(f'GraphQL {urllib.parse.urlsplit(source["url"]).path} не загружен целиком: {type(exc).__name__}')
             continue
         log(f'GraphQL {urllib.parse.urlsplit(source["url"]).path}: {len(recs)} записей')
+        api_parts.append((source, recs))
         if len(recs) > len(best[1]):
             best = source, recs
     # Большие приложения содержат много случайных API. Наблюдать реальный запрос каталога
@@ -1425,7 +1510,12 @@ def discover(page_url):
             source, records = browser
             log(f'браузер нашёл обновляемый API: {len(records)} записей')
             return source, records, html
+    remaining_after_preferred = None
     for url in urls:
+        if remaining_after_preferred is not None:
+            if remaining_after_preferred <= 0:
+                break
+            remaining_after_preferred -= 1
         time.sleep(0.15)
         try:
             body, ctype, _ = fetch(url, tries=1, timeout=20, accept='application/json')
@@ -1435,6 +1525,9 @@ def discover(page_url):
             payload = (modern.unflatten_nuxt(raw_payload)
                        if urllib.parse.urlsplit(url).path.endswith('_payload.json') else raw_payload)
             source = api_source(url, payload, final, evidence)
+            partial_path, partial_rows = partial_records_in(payload)
+            if not source and partial_rows:
+                source = {'kind': 'api', 'url': url, 'path': partial_path, 'page_url': final}
             if source and payload is not raw_payload:
                 source['schema'] = 'nuxt'
         except (urllib.error.HTTPError, OSError, ValueError, FeedError):
@@ -1449,6 +1542,7 @@ def discover(page_url):
             if source.get('schema') == 'hydra' and not recs:
                 raise FeedError('Полный каталог не вернул ни одного лота в продаже')
             log(f'API {urllib.parse.urlsplit(url).path}: {len(recs)} записей')
+            api_parts.append((source, recs))
             if (not source.get('pagination_confirmed') and len(recs) in catalog_counts(html)):
                 source['count_evidence'] = True
                 source['pagination_confirmed'] = True
@@ -1460,7 +1554,18 @@ def discover(page_url):
                 r'[a-z]+', urllib.parse.urlsplit(url).path.lower())}
             catalog_terms = {'flat', 'apartment', 'property', 'lot', 'unit', 'filter'}
             if recs and source.get('pagination_confirmed') and page_terms & api_terms & catalog_terms:
-                return source, recs, html
+                remaining_after_preferred = 5 if remaining_after_preferred is None else remaining_after_preferred
+    if best[0].get('kind') != 'html' and best[1]:
+        additions = [(source, rows) for source, rows in api_parts
+                     if source.get('url') != best[0].get('url')]
+        merged, used_sources, joins = merge_component_records(best[1], additions)
+        if used_sources:
+            composite = {'kind': 'composite', 'url': best[0].get('url') or final,
+                         'page_url': final, 'primary': best[0], 'addons': used_sources,
+                         'joins': joins,
+                         'pagination_confirmed': bool(best[0].get('pagination_confirmed'))}
+            log(f'составной каталог: {len(merged)} записей, источников {1 + len(used_sources)}')
+            best = composite, merged
     if best[0]['kind'] == 'html' and (not best[1] or incomplete or embedded_partial):
         log('быстрые способы не дали полный каталог; проверяю запросы страницы в браузере')
         browser = discover_browser(final)
@@ -1491,6 +1596,8 @@ def from_feed(data):
 
 def load_records(spec):
     source = spec['source']
+    if source['kind'] == 'composite':
+        return load_composite(source)
     if source['kind'] == 'graphql':
         return load_graphql(source)
     if source['kind'] == 'post_api':
@@ -2449,7 +2556,8 @@ SOURCE_NAMES = {
     'browser_dom': 'DOM браузера', 'browser_session': 'публичная браузерная сессия',
     'paged_html': 'HTML-пагинация Next.js',
     'profitbase': 'Profitbase', 'macro': 'MACRO',
-    'adapter': 'специальный адаптер', 'feed': 'готовая выгрузка',
+    'adapter': 'специальный адаптер', 'composite': 'составной каталог',
+    'feed': 'готовая выгрузка',
 }
 
 

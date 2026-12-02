@@ -213,6 +213,44 @@ class CatalogTests(unittest.TestCase):
         lots = engine.to_lots(spec, flat)
         self.assertEqual([lot['id'] for lot in lots], ['1', '2'])
 
+    def test_composite_catalog_only_fills_missing_fields_by_strong_id(self):
+        primary = [{'id': str(n), 'price': 10_000_000 + n, 'area': 40 + n}
+                   for n in range(3)]
+        addon = [{'flat_id': str(n), 'price': 1, 'plan': f'https://img/{n}.png'}
+                 for n in range(3)]
+        path, partial = engine.partial_records_in({'data': addon})
+        self.assertEqual(path, 'data')
+        merged, sources, joins = engine.merge_component_records(
+            primary, [({'kind': 'api', 'url': BASE + '/plans', 'path': 'data'}, partial)])
+        self.assertEqual([row['plan'] for row in merged], [f'https://img/{n}.png' for n in range(3)])
+        self.assertEqual([row['price'] for row in merged], [10_000_000 + n for n in range(3)])
+        self.assertEqual(joins, [{'primary_key': 'id', 'addon_key': 'flat_id'}])
+        composite = {'kind': 'composite', 'url': BASE + '/api/flats',
+                     'primary': {'kind': 'api', 'url': BASE + '/api/flats'},
+                     'addons': sources, 'joins': joins}
+
+        def load(spec):
+            return primary if spec['source']['url'].endswith('/flats') else addon
+
+        with patch.object(engine, 'load_records', side_effect=load):
+            refreshed = engine.load_composite(composite)
+        self.assertEqual(refreshed, merged)
+
+    def test_discovery_builds_composite_from_complementary_apis(self):
+        page = BASE + '/flats'
+        flats_url = BASE + '/api/flats/?limit=100&offset=0'
+        plans_url = BASE + '/api/plans/'
+        html = '<script>fetch("/api/flats/");fetch("/api/plans/")</script>'
+        primary = [{'id': str(n), 'price': 9_000_000 + n, 'area': 40 + n}
+                   for n in range(3)]
+        plans = [{'flat_id': str(n), 'plan': f'https://img/{n}.png'} for n in range(3)]
+        responses = {page: html, flats_url: primary, plans_url: plans,
+                     BASE + '/api/flats/?limit=100&offset=3': []}
+        with patch.object(engine, 'fetch', side_effect=fake_fetch(responses)):
+            source, records, _ = engine.discover(page)
+        self.assertEqual(source['kind'], 'composite')
+        self.assertEqual([row['plan'] for row in records], [f'https://img/{n}.png' for n in range(3)])
+
     def test_incomplete_and_repeating_pages_fail(self):
         a = BASE + '/api/flats/'
         cases = [{a: {'results': rows(), 'total': 20}},
