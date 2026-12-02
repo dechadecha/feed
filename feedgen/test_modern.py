@@ -282,6 +282,20 @@ class ModernFrameworkTests(unittest.TestCase):
         self.assertEqual(len(actual), 4)
         self.assertEqual(len(refreshed), 4)
 
+    def test_virtual_dom_snapshots_are_merged(self):
+        captured = [
+            {'url': BASE + '/flats', 'method': 'DOM', 'frame_url': BASE + '/flats',
+             'snapshot': 0, 'payload': {'__html__': self.card_html(0, 4)}},
+            {'url': BASE + '/flats', 'method': 'DOM', 'frame_url': BASE + '/flats',
+             'snapshot': 1, 'scroll_complete': True,
+             'payload': {'__html__': self.card_html(2, 4)}},
+        ]
+        source = {'kind': 'browser_dom', 'page_url': BASE + '/flats',
+                  'frame_url': BASE + '/flats'}
+        actual = engine.load_browser_dom(source, captured)
+        self.assertEqual(len(actual), 6)
+        self.assertTrue(source['pagination_confirmed'])
+
     def test_sse_catalog_discovery_and_refresh(self):
         # Один SSE event содержит один лот; загрузчик должен собрать полный список.
         captured = [{'url': BASE + '/events', 'method': 'SSE',

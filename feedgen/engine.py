@@ -1158,19 +1158,32 @@ def load_browser_binary(source, captured=None):
 def load_browser_dom(source, captured=None):
     """Обновляем каталог, полный список которого существует только в готовом DOM."""
     responses = captured if captured is not None else browser_catalog.capture(source['page_url'])
-    # На странице и во вложенных iframe могут быть разные карточки: берём крупнейший каталог.
-    best = []
+    # Снимки одного frame объединяем: виртуальный список удаляет старые карточки
+    # из DOM, поэтому ни один отдельно взятый снимок не содержит весь каталог.
+    groups = {}
     for item in responses:
         if item.get('method') != 'DOM':
             continue
         if source.get('frame_url') and not catalogs.related_site(source['frame_url'], item['url']):
             continue
         _, records = html_records_in(item['payload'])
-        if len(records) > len(best):
-            best = records
+        route = urllib.parse.urlunsplit(urllib.parse.urlsplit(item['url'])._replace(query='', fragment=''))
+        group = groups.setdefault(route, {'records': [], 'seen': set(), 'complete': False})
+        group['complete'] = group['complete'] or bool(item.get('scroll_complete'))
+        for row in records:
+            identity = next((str(row.get(key)) for key in
+                             ('id', 'flat_id', 'apartment_id', 'unit_id', 'url')
+                             if row.get(key) not in (None, '')), None)
+            signature = identity or hashlib.sha256(
+                json.dumps(row, sort_keys=True).encode()).hexdigest()
+            if signature not in group['seen']:
+                group['seen'].add(signature)
+                group['records'].append(row)
+    best_group = max(groups.values(), key=lambda item: len(item['records']), default=None)
+    best = best_group['records'] if best_group else []
     if not best:
         raise FeedError('Отрисованный каталог больше не содержит карточек объектов')
-    source['pagination_confirmed'] = False
+    source['pagination_confirmed'] = bool(best_group['complete'])
     return best[:MAX_LOTS]
 
 

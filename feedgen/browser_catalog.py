@@ -371,19 +371,66 @@ def capture(page_url, timeout_ms=35_000, max_responses=80, max_bytes=12 * 1024 *
         page.on('websocket', websocket_seen)
 
         page.on('response', response_seen)
+        dom_used, dom_items = 0, 0
+
+        def capture_dom_snapshot(step, complete=False):
+            """Снимки нужны виртуальным спискам, которые удаляют карточки вне экрана."""
+            nonlocal dom_used, dom_items
+            for frame in page.frames[:20]:
+                if dom_items >= 32 or not _public(frame.url):
+                    continue
+                if frame is not page.main_frame:
+                    frame_sites.add(frame.url)
+                try:
+                    html = frame.content()
+                except Exception:
+                    continue
+                size = len(html.encode('utf-8', 'replace'))
+                if size > 4 * 1024 * 1024 or dom_used + size > 16 * 1024 * 1024:
+                    continue
+                dom_used += size
+                dom_items += 1
+                captured.append({'url': frame.url, 'method': 'DOM',
+                                 'frame_url': frame.url, 'snapshot': step,
+                                 'scroll_complete': bool(complete),
+                                 'payload': {'__html__': html}})
+
         try:
             page.goto(page_url, wait_until='domcontentloaded', timeout=timeout_ms)
             page.wait_for_timeout(8_000)
-            # Раскрываем ленивый список, но не переходим по ссылкам и не отправляем формы.
-            for _ in range(5):
-                page.evaluate("""() => {
-                    window.scrollTo(0, document.body.scrollHeight);
+            capture_dom_snapshot(0)
+            # Идём небольшими шагами: при виртуализации прыжок сразу в конец пропускает
+            # карточки посередине. Формы и ссылки не открываем.
+            stable, previous = 0, None
+            for step in range(1, 31):
+                state = page.evaluate("""() => {
                     for (const button of document.querySelectorAll('button')) {
                       const text = (button.innerText || '').trim().toLowerCase();
                       if (/^(показать|загрузить|show|load).*(ещ[её]|more)/.test(text)) button.click();
                     }
+                    const candidates = [document.scrollingElement,
+                      ...document.querySelectorAll('main,[class*="list"],[class*="catalog"],'
+                        + '[class*="scroll"],[style*="overflow"]')]
+                      .filter(Boolean).filter(el => el.scrollHeight > el.clientHeight + 100)
+                      .sort((a, b) => (b.scrollHeight - b.clientHeight) -
+                                      (a.scrollHeight - a.clientHeight));
+                    const el = candidates[0] || document.scrollingElement;
+                    const before = el.scrollTop;
+                    const amount = Math.max(500, Math.floor(el.clientHeight * 0.8));
+                    el.scrollTop = Math.min(el.scrollTop + amount, el.scrollHeight - el.clientHeight);
+                    if (el === document.scrollingElement) window.scrollTo(0, el.scrollTop);
+                    return {top: el.scrollTop, before, height: el.scrollHeight,
+                            client: el.clientHeight,
+                            bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2};
                 }""")
-                page.wait_for_timeout(700)
+                page.wait_for_timeout(500)
+                current = (state.get('top'), state.get('height'), state.get('client'))
+                stable = stable + 1 if state.get('bottom') and current == previous else 0
+                complete = stable >= 2
+                capture_dom_snapshot(step, complete)
+                previous = current
+                if complete:
+                    break
             try:
                 events = page.evaluate('() => window.__feedgenSSE || []')
             except Exception:
@@ -396,19 +443,6 @@ def capture(page_url, timeout_ms=35_000, max_responses=80, max_bytes=12 * 1024 *
                 except (TypeError, ValueError):
                     continue
                 captured.append({'url': event['url'], 'method': 'SSE', 'payload': payload})
-            # Финальный DOM нужен сайтам, у которых список существует только после выполнения JS.
-            for frame in page.frames[:20]:
-                if len(captured) >= max_responses or not _public(frame.url):
-                    continue
-                if frame is not page.main_frame:
-                    frame_sites.add(frame.url)
-                try:
-                    html = frame.content()
-                except Exception:
-                    continue
-                if len(html) <= 4 * 1024 * 1024:
-                    captured.append({'url': frame.url, 'method': 'DOM',
-                                     'frame_url': frame.url, 'payload': {'__html__': html}})
         finally:
             context.close()
             browser.close()
