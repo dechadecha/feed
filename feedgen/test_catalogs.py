@@ -184,6 +184,18 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(mapping['price'], 'price')
         self.assertEqual(mapping['oldprice'], 'preDiscountPrice')
 
+    def test_price_offer_is_current_and_plain_price_is_old(self):
+        rows = [engine.flatten({'id': n, 'price': 5_000_000 + n,
+                                'priceOffer': 4_000_000 + n, 'square': 30 + n,
+                                'images': {'plan': f'https://img/{n}.png'}})
+                for n in range(3)]
+        with patch.object(engine, 'ask_ai', return_value={}):
+            mapping, _ = engine.build_map(rows, BASE + '/flats', '')
+        self.assertEqual(mapping['price'], 'priceOffer')
+        self.assertEqual(mapping['oldprice'], 'price')
+        self.assertEqual(mapping['area'], 'square')
+        self.assertEqual(mapping['plan'], 'images.plan')
+
     def test_incomplete_and_repeating_pages_fail(self):
         a = BASE + '/api/flats/'
         cases = [{a: {'results': rows(), 'total': 20}},
@@ -227,6 +239,13 @@ class CatalogTests(unittest.TestCase):
             catalogs.conventional_endpoint_urls(BASE + '/filter/'),
             [BASE + '/api/filter/?limit=100&offset=0'])
         self.assertEqual(catalogs.conventional_endpoint_urls(BASE + '/about/'), [])
+
+    def test_next_app_router_pagination_metadata(self):
+        html = ('<script>self.__next_f.push([1,"\\"pagination\\":{'
+                '\\"total\\":3371,\\"currentPage\\":2,\\"perPage\\":39,'
+                '\\"totalPages\\":87}"])</script>')
+        self.assertEqual(engine.html_pagination(html), {
+            'total': 3371, 'currentPage': 2, 'perPage': 39, 'totalPages': 87})
 
     def test_external_scripts_and_endpoints_excluded(self):
         html = ('<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'

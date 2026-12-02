@@ -280,6 +280,66 @@ def html_candidates(html):
     return sorted(found, key=len, reverse=True)
 
 
+def html_pagination(html):
+    """Метаданные пагинации из расклеенного payload Next.js App Router."""
+    text = html_text(html)
+    for match in re.finditer(r'"pagination"\s*:\s*\{([^{}]{1,800})\}', text):
+        block = match.group(1)
+        values = {}
+        for key in ('total', 'currentPage', 'perPage', 'totalPages'):
+            found = re.search(rf'"{key}"\s*:\s*(\d+)', block)
+            if found:
+                values[key] = int(found.group(1))
+        if (values.get('total', 0) > 0 and values.get('currentPage', 0) > 0
+                and values.get('perPage', 0) > 0 and values.get('totalPages', 0) > 0):
+            return values
+    return None
+
+
+def load_paged_html(source, first_html=None, first_records=None):
+    """Собираем все серверные страницы Next.js и сверяем заявленное количество."""
+    records, seen = [], set()
+    expected = None
+    total_pages = None
+    for page in range(1, 101):
+        parts = urllib.parse.urlsplit(source['url'])
+        query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+        query['page'] = str(page)
+        url = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+        if page == 1 and first_html is not None:
+            html = first_html
+            candidates = [first_records] if first_records else html_candidates(html)
+        else:
+            body, _, _ = fetch(url, accept='text/html,*/*')
+            html = text_of(body)
+            candidates = html_candidates(html)
+        meta = html_pagination(html)
+        if not meta or meta['currentPage'] != page:
+            raise FeedError('HTML-каталог изменил или потерял пагинацию')
+        if expected is None:
+            expected, total_pages = meta['total'], meta['totalPages']
+            if expected > MAX_LOTS or total_pages > 100:
+                raise FeedError(f'HTML-каталог превышает лимит {MAX_LOTS} лотов или 100 страниц')
+        elif meta['total'] != expected or meta['totalPages'] != total_pages:
+            raise FeedError('Количество объектов HTML-каталога изменилось во время загрузки')
+        suitable = [rows for rows in candidates if rows and len(rows) <= meta['perPage']]
+        if not suitable:
+            raise FeedError(f'HTML-каталог не отдал лоты на странице {page}')
+        part = max(suitable, key=lambda rows: (len(rows), score(rows)))
+        for row in part:
+            signature = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+            if signature not in seen:
+                seen.add(signature)
+                records.append(row)
+        if page >= total_pages:
+            if len(records) != expected:
+                raise FeedError(f'HTML-каталог отдал {len(records)} из {expected} лотов')
+            source['pagination_confirmed'] = True
+            return records
+        time.sleep(PAUSE)
+    raise FeedError('HTML-каталог превышает лимит 100 страниц')
+
+
 def api_urls(page_url, html):
     p = urllib.parse.urlsplit(page_url)
     root = f'{p.scheme}://{p.netloc}'
@@ -1191,6 +1251,13 @@ def discover(page_url):
     best = {'kind': 'html', 'url': final}, (cands[0] if cands else [])
     embedded_partial = modern.payload_incomplete(html, score)
     log(f'в HTML: {len(best[1])} записей; проверяю API сайта')
+    page_meta = html_pagination(html)
+    if (best[1] and page_meta and page_meta['total'] > len(best[1])
+            and page_meta['totalPages'] > 1):
+        source = {'kind': 'paged_html', 'url': final, 'page_url': page_url}
+        records = load_paged_html(source, html, best[1])
+        log(f'HTML-пагинация Next.js: {len(records)} записей')
+        return source, records, html
     # У ряда каталогов /api/filter/ повторяет адрес страницы /filter/. Проверяем
     # этот безопасный вариант до скачивания больших JS-bundle, но доверяем ему
     # только после обычной проверки структуры и полной пагинации.
@@ -1314,6 +1381,8 @@ def load_records(spec):
         return load_post_api(source)
     if source['kind'] == 'html_api':
         return load_html_api(source)
+    if source['kind'] == 'paged_html':
+        return load_paged_html(source)
     if source['kind'] == 'browser_ws':
         return load_browser_ws(source)
     if source['kind'] == 'browser_sse':
@@ -1347,7 +1416,7 @@ def load_records(spec):
 
 HINTS = {
     'id': r'^(uid|uuid|id|guid|code)$',
-    'price': r'^(discount(?:ed)?|sale|final|real|actual)_?(price|cost)$|^(price|cost)_?(discounted|sale|final)$|total_cost|цена',
+    'price': r'^(discount(?:ed)?|sale|final|real|actual|offer)_?(price|cost)$|^(price|cost)_?(discounted|sale|final|offer)$|total_cost|цена',
     'oldprice': r'original_price|old_?price|base_?price|pre_?discount_?(price|cost)|^total_cost$',
     'area': r'^(area|square|total_area|area_total)$|площ',
     'rooms': r'^(rooms?|room_count|rooms_count|bedrooms)$|комнат',
@@ -1368,7 +1437,8 @@ HINTS = {
 # section.number понимаются одинаково. Порядок в списке — приоритет.
 NORM_HINTS = {
     'id': [r'^(guid|uuid|uid|id|property_?id|flat_?id|object_?id|external_?id)$', r'(^|_)(guid|uuid)$', r'(^|_)id$'],
-    'price': [r'^(actual|discount|sale|final|real)_?(price|cost)$', r'^(price|cost)$',
+    'price': [r'^(actual|discount|sale|final|real|offer)_?(price|cost)$',
+              r'^(price|cost)_?offer$', r'^(price|cost)$',
               r'^total_?(cost|price)$', r'(^|_)price$', r'cost$', r'цена|стоим'],
     'oldprice': [r'^(old|base|original|full|pre_?discount)_?(price|cost)$', r'без_?скидк'],
     'area': [r'^(whole_)?(project_)?(total_)?(area|square)(_total)?$', r'whole.*area|total.*area|area_total|общ.*площ',
@@ -1515,6 +1585,12 @@ def build_map(flat, page_url, title):
         if not a or not nums(a) or statistics.mean(nums(best)) > statistics.mean(nums(a)):
             mapping['area'] = best
     p, o = mapping['price'], mapping['oldprice']
+    offer = next((k for k in keys if re.fullmatch(
+        r'(?:price_?offer|offer_?price|cost_?offer|offer_?cost)', norm_key(k), re.I)), None)
+    base = next((k for k in keys if re.fullmatch(r'(?:price|cost)', norm_key(k), re.I)), None)
+    if offer and base and nums(offer) and nums(base) and statistics.mean(nums(offer)) <= statistics.mean(nums(base)):
+        mapping['price'], mapping['oldprice'] = offer, base
+        p, o = offer, base
     if o == p:
         mapping['oldprice'] = None
     elif o and nums(o):
@@ -2149,7 +2225,8 @@ SOURCE_NAMES = {
     'html': 'HTML страницы', 'api': 'JSON API', 'graphql': 'GraphQL API',
     'post_api': 'POST API', 'html_api': 'HTML внутри API', 'browser_ws': 'WebSocket',
     'browser_sse': 'SSE-поток', 'browser_binary': 'бинарный API',
-    'browser_dom': 'DOM браузера', 'profitbase': 'Profitbase', 'macro': 'MACRO',
+    'browser_dom': 'DOM браузера', 'paged_html': 'HTML-пагинация Next.js',
+    'profitbase': 'Profitbase', 'macro': 'MACRO',
     'adapter': 'специальный адаптер', 'feed': 'готовая выгрузка',
 }
 
