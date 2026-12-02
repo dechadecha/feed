@@ -251,6 +251,24 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(source['kind'], 'composite')
         self.assertEqual([row['plan'] for row in records], [f'https://img/{n}.png' for n in range(3)])
 
+    def test_discovery_combines_catalog_when_no_api_is_complete_alone(self):
+        page = BASE + '/flats'
+        areas_url = BASE + '/api/areas/'
+        prices_url = BASE + '/api/prices/'
+        plans_url = BASE + '/api/plans/'
+        html = ('<script>fetch("/api/areas/");fetch("/api/prices/");'
+                'fetch("/api/plans/")</script>')
+        areas = [{'flat_id': str(n), 'area': 40 + n, 'rooms': 2} for n in range(3)]
+        prices = [{'id': str(n), 'price': 9_000_000 + n} for n in range(3)]
+        plans = [{'property_id': str(n), 'plan': f'https://img/{n}.png'} for n in range(3)]
+        with patch.object(engine, 'fetch', side_effect=fake_fetch(
+                {page: html, areas_url: areas, prices_url: prices, plans_url: plans})):
+            source, records, _ = engine.discover(page)
+        self.assertEqual(source['kind'], 'composite')
+        self.assertEqual(len(source['addons']), 2)
+        self.assertEqual(records[0]['price'], 9_000_000)
+        self.assertEqual(records[0]['plan'], 'https://img/0.png')
+
     def test_incomplete_and_repeating_pages_fail(self):
         a = BASE + '/api/flats/'
         cases = [{a: {'results': rows(), 'total': 20}},

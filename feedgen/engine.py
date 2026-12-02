@@ -1566,6 +1566,21 @@ def discover(page_url):
                          'pagination_confirmed': bool(best[0].get('pagination_confirmed'))}
             log(f'составной каталог: {len(merged)} записей, источников {1 + len(used_sources)}')
             best = composite, merged
+    elif api_parts:
+        # Бывает, что ни один API отдельно не содержит и цену, и площадь.
+        # Пробуем каждый подтверждаемый список как основу и принимаем результат
+        # только если объединение превращается в полноценный каталог недвижимости.
+        for primary_source, primary_rows in sorted(api_parts, key=lambda item: len(item[1]), reverse=True):
+            additions = [(source, rows) for source, rows in api_parts if source is not primary_source]
+            merged, used_sources, joins = merge_component_records(primary_rows, additions)
+            if used_sources and score(merged):
+                composite = {'kind': 'composite', 'url': primary_source.get('url') or final,
+                             'page_url': final, 'primary': primary_source,
+                             'addons': used_sources, 'joins': joins,
+                             'pagination_confirmed': bool(primary_source.get('pagination_confirmed'))}
+                log(f'составной каталог: {len(merged)} записей, источников {1 + len(used_sources)}')
+                best = composite, merged
+                break
     if best[0]['kind'] == 'html' and (not best[1] or incomplete or embedded_partial):
         log('быстрые способы не дали полный каталог; проверяю запросы страницы в браузере')
         browser = discover_browser(final)
