@@ -478,11 +478,16 @@ def load_api(source, first=None):
                         query['limit'] = str(source['page_size'])
                         query['offset'] = str(len(records))
                         nxt = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
-            if not nxt and source.get('page_size') and len(part) == source['page_size'] and total is None:
-                parts = urllib.parse.urlsplit(url)
-                query = dict(urllib.parse.parse_qsl(parts.query))
-                query['offset'] = str(int(query.get('offset', 0)) + len(part))
-                nxt = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+            if not nxt and source.get('page_size') and total is None:
+                verify_empty = source.get('verify_empty_page')
+                if part and (verify_empty or len(part) == source['page_size']):
+                    parts = urllib.parse.urlsplit(url)
+                    query = dict(urllib.parse.parse_qsl(parts.query))
+                    query['offset'] = str(int(query.get('offset', 0)) + len(part))
+                    nxt = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+                elif verify_empty and not part:
+                    source['pagination_confirmed'] = True
+                    return catalogs.normalize(records, source)
             if not nxt:
                 if total is not None and len(records) < total:
                     raise catalogs.CatalogError(f'Каталог отдал {len(records)} из {total} лотов')
@@ -781,6 +786,13 @@ def api_source(url, payload, page_url, html):
     if not records:
         return None
     source = {'kind': 'api', 'url': url, 'path': path, 'page_url': page_url}
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    try:
+        if 'limit' in query and 'offset' in query and int(query['limit']) > 0:
+            source['page_size'] = int(query['limit'])
+            source['verify_empty_page'] = True
+    except (TypeError, ValueError):
+        pass
     if catalogs.is_hydra(records):
         source['schema'] = 'hydra'
         # Hydra часто хранит только относительный хвост SVG, а публичный префикс

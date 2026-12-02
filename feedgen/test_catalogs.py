@@ -206,6 +206,15 @@ class CatalogTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(engine.FeedError):
                 self.load(response)
 
+    def test_limit_offset_list_confirms_with_empty_control_page(self):
+        first = BASE + '/api/flats/?limit=100&offset=0'
+        last = BASE + '/api/flats/?limit=100&offset=3'
+        source = engine.api_source(first, rows(), BASE + '/flats/', '')
+        with patch.object(engine, 'fetch', side_effect=fake_fetch({last: []})):
+            result = engine.load_api(source, rows())
+        self.assertEqual(len(result), 3)
+        self.assertTrue(source['pagination_confirmed'])
+
     def test_new_endpoint_from_config_and_script_on_arbitrary_host(self):
         html = '<script>config={JSON_FOLDER:"\\u002Fcustom\\u002Fjson"}</script>'
         js = 'function x(){var a="/data.json";return a}'
