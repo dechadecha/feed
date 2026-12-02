@@ -33,7 +33,7 @@ def discover(page_url, documents):
         raise CatalogError('На странице несколько каталогов Profitbase: укажи ссылку на один каталог')
     source = {'kind': 'profitbase', 'schema': 'profitbase', 'url': page_url,
               'account_id': candidates.pop(), 'project_ids': [], 'house_ids': [],
-              'direct_links': True}
+              'direct_links': True, 'page_filters': []}
     # Keep the scope of explicit catalog links. Never silently discard filters.
     scopes = [page_url] + [u for u in widget_urls if 'accountId=' in u]
     for url in scopes:
@@ -53,7 +53,7 @@ def discover(page_url, documents):
                     if re.fullmatch(r'project:\d+(?:,\d+)*', value):
                         source['project_ids'].extend(value.split(':')[1].split(','))
                     elif value != 'property.status:AVAILABLE':
-                        raise CatalogError('Фильтр Profitbase пока не поддерживается: открой каталог без фильтров по цене, комнатам и статусу')
+                        source['page_filters'].append(value[:300])
     for key in ('project_ids', 'house_ids'):
         source[key] = sorted(set(source[key]))
     return source

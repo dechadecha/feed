@@ -28,7 +28,8 @@ def discover(page_url, documents):
     if len(endpoints) != 1:
         raise CatalogError('На странице несколько каталогов MACRO: укажи ссылку на один каталог')
     source = {'kind': 'macro', 'schema': 'macro', 'url': page_url,
-              'embed_url': endpoints.pop(), 'category': 'flat', 'complex_id': None, 'house_id': None}
+              'embed_url': endpoints.pop(), 'category': 'flat', 'complex_id': None,
+              'house_id': None, 'page_filters': []}
     fragment = urlsplit(page_url).fragment
     path, _, query = fragment.partition('?')
     house = re.search(r'/macrocatalog/houses/(\d+)', path)
@@ -47,7 +48,7 @@ def discover(page_url, documents):
         elif key in ('presMode', 'locale'):
             pass
         else:
-            raise CatalogError('Этот фильтр MACRO пока не поддерживается; укажи каталог квартир или апартаментов без дополнительных фильтров')
+            source['page_filters'].append(f'{key}={value}'[:300])
     if '/macrocatalog/unit/' in path:
         raise CatalogError('Укажи каталог MACRO или дом, а не отдельную квартиру')
     return source

@@ -196,6 +196,23 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(mapping['area'], 'square')
         self.assertEqual(mapping['plan'], 'images.plan')
 
+    def test_url_filters_are_applied_locally_to_complete_catalog(self):
+        flat = [dict(id=str(n), price=8_000_000 + n * 2_000_000,
+                     area=30 + n * 10, rooms=n % 3) for n in range(5)]
+        mapping = {'price': 'price', 'area': 'area', 'rooms': 'rooms'}
+        filters = engine.find_filters(
+            flat, BASE + '/flats?rooms=1,2&price_min=10000000&areaTo=60&utm_source=x', mapping)
+        self.assertEqual([(item['param'], item['op']) for item in filters],
+                         [('rooms', 'in'), ('price_min', 'ge'), ('areaTo', 'le')])
+        spec = {'source': {'url': BASE}, 'map': {
+            'id': 'id', 'price': 'price', 'area': 'area', 'rooms': 'rooms',
+            'oldprice': None, 'floor': None, 'floors_total': None, 'section': None,
+            'building': None, 'number': None, 'finishing': None, 'due': None,
+            'plan': None, 'url': None}, 'url_template': BASE + '/flats',
+            'filters': filters, 'kinds': ['flat']}
+        lots = engine.to_lots(spec, flat)
+        self.assertEqual([lot['id'] for lot in lots], ['1', '2'])
+
     def test_incomplete_and_repeating_pages_fail(self):
         a = BASE + '/api/flats/'
         cases = [{a: {'results': rows(), 'total': 20}},

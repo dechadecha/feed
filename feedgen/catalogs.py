@@ -102,13 +102,15 @@ def idalite_source(page_url, html):
     projects = set(re.findall(r'catalog/([0-9a-f-]{36})/residential/', decoded(html)))
     if len(projects) != 1:
         raise CatalogError('Не удалось однозначно определить проект каталога Idalite')
-    if urlsplit(page_url).query:
-        raise CatalogError('Для Idalite укажи страницу /flats без фильтров')
     project = projects.pop()
-    return {'kind': 'api', 'schema': 'idalite', 'path': '', 'project_id': project,
-            'page_url': page_url, 'page_size': 100,
-            'url': urljoin(page_url, '/api/realty-filter/residential/real-estates') + '?' + urlencode(
-                {'project_id': project, 'status': 'free', 'limit': 100, 'offset': 0})}
+    source = {'kind': 'api', 'schema': 'idalite', 'path': '', 'project_id': project,
+              'page_url': page_url, 'page_size': 100,
+              'url': urljoin(page_url, '/api/realty-filter/residential/real-estates') + '?' + urlencode(
+                  {'project_id': project, 'status': 'free', 'limit': 100, 'offset': 0})}
+    filters = [f'{key}={value}'[:300] for key, value in parse_qsl(urlsplit(page_url).query)]
+    if filters:
+        source['page_filters'] = filters
+    return source
 
 
 def endpoint_urls(page_url, documents):

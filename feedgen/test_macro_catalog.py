@@ -67,8 +67,8 @@ class MacroCatalogTests(unittest.TestCase):
         source = macro_catalog.discover(direct, [HTML])
         self.assertEqual(source['complex_id'], 10)
         self.assertEqual(source['category'], 'apartment')
-        with self.assertRaises(CatalogError):
-            macro_catalog.discover(PAGE + '&rooms=2', [HTML])
+        filtered = macro_catalog.discover(PAGE + '&rooms=2', [HTML])
+        self.assertEqual(filtered['page_filters'], ['rooms=2'])
         with self.assertRaises(CatalogError):
             macro_catalog.discover(PAGE, [HTML.replace('api.macroserver.ru', 'evil.example')])
 

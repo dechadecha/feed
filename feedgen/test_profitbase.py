@@ -61,8 +61,9 @@ class ProfitbaseTests(unittest.TestCase):
         self.assertEqual(profitbase.discover(url, [])['account_id'], '12345')
         src = profitbase.discover(PAGE + '#/catalog/house/20/grid', [WIDGET])
         self.assertEqual(src['house_ids'], ['20'])
-        with self.assertRaises(CatalogError):
-            profitbase.discover(PAGE + '#/catalog/projects/houses?filter=property.count:2', [WIDGET])
+        filtered = profitbase.discover(
+            PAGE + '#/catalog/projects/houses?filter=property.count:2', [WIDGET])
+        self.assertEqual(filtered['page_filters'], ['property.count:2'])
 
     def test_embedded_widget_uses_direct_card_and_sends_scope(self):
         source = profitbase.discover(PAGE, [WIDGET.replace('params:', 'embedElement: "#catalog", params:')])

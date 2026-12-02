@@ -1737,17 +1737,79 @@ def find_url_template(mapping, flat, page_url, html, source):
     return page_url, False
 
 
-def find_filter(flat, page_url):
-    """Параметр из ссылки (?project=…) как фильтр, если он делит лоты."""
-    for values in urllib.parse.parse_qs(urllib.parse.urlsplit(page_url).query).values():
-        for v in values:
-            if len(v) < 3:
+def find_filters(flat, page_url, mapping=None):
+    """Переносим доказуемые фильтры URL на полный каталог, не доверяя API сайта."""
+    mapping = mapping or {}
+    parts = urllib.parse.urlsplit(page_url)
+    query = urllib.parse.parse_qs(parts.query)
+    if '?' in parts.fragment:
+        for key, values in urllib.parse.parse_qs(parts.fragment.split('?', 1)[1]).items():
+            query.setdefault(key, []).extend(values)
+    # Виджеты часто упаковывают фильтры как filter=rooms:2;price_min:10000000.
+    for raw in list(query.get('filter', [])):
+        for key, value in re.findall(r'([\w.\-]+):([^;|]+)', raw):
+            query.setdefault(key, []).append(value)
+    keys = list(dict.fromkeys(key for row in flat[:500] for key in row))
+    result = []
+    skip = re.compile(r'^(?:utm_|yclid$|gclid$|from$|ref|sort|order|page$|limit$|offset$)', re.I)
+    aliases = {'price': 'price', 'cost': 'price', 'area': 'area', 'square': 'area',
+               'room': 'rooms', 'rooms': 'rooms', 'floor': 'floor',
+               'building': 'building', 'house': 'building', 'section': 'section'}
+
+    def matches(condition, row):
+        value = row.get(condition['field'])
+        if condition['op'] == 'in':
+            return str(value) in condition['values']
+        number = to_num(value)
+        return number is not None and (number >= condition['value']
+                                       if condition['op'] == 'ge' else number <= condition['value'])
+
+    for param, raw_values in query.items():
+        if skip.search(param):
+            continue
+        normalized = norm_key(param)
+        lower_bound = bool(re.search(r'(?:^|_)(?:min|from)$|^(?:min|from)_', normalized))
+        upper_bound = bool(re.search(r'(?:^|_)(?:max|to)$|^(?:max|to)_', normalized))
+        base = re.sub(r'(?:^|_)(?:min|max|from|to)(?:_|$)', '_', normalized).strip('_')
+        semantic = next((field for word, field in aliases.items() if word in base), None)
+        preferred = [mapping.get(semantic)] if semantic and mapping.get(semantic) else []
+        preferred += [key for key in keys if norm_key(key) == base or norm_key(key) == normalized]
+        fallback = keys if any(len(value) >= 3 for value in raw_values) else []
+        candidates = list(dict.fromkeys(key for key in preferred + fallback if key))
+        condition = None
+        if lower_bound or upper_bound:
+            threshold = to_num(raw_values[0])
+            if threshold is None:
                 continue
-            for k in dict.fromkeys(x for r in flat[:500] for x in r):
-                hit = sum(1 for r in flat if str(r.get(k)) == v)
-                if 0 < hit < len(flat):
-                    return {'field': k, 'value': v}
-    return None
+            for key in candidates:
+                probe = {'field': key, 'op': 'ge' if lower_bound else 'le', 'value': threshold,
+                         'param': param}
+                hits = sum(matches(probe, row) for row in flat)
+                if 0 < hits < len(flat):
+                    condition = probe
+                    break
+        else:
+            values = {part for raw in raw_values for part in re.split(r'[,;]', raw) if part != ''}
+            if not values:
+                continue
+            for key in candidates:
+                probe = {'field': key, 'op': 'in', 'values': sorted(values), 'param': param}
+                hits = sum(matches(probe, row) for row in flat)
+                if 0 < hits < len(flat):
+                    condition = probe
+                    break
+        if condition:
+            result.append(condition)
+        if len(result) >= 8:
+            break
+    return result
+
+
+def find_filter(flat, page_url, mapping=None):
+    """Совместимость со старыми фидами: первый точный фильтр."""
+    return next(({'field': item['field'], 'value': item['values'][0]}
+                 for item in find_filters(flat, page_url, mapping)
+                 if item['op'] == 'in' and len(item['values']) == 1), None)
 
 
 def find_groups(flat):
@@ -1859,11 +1921,19 @@ def lot_kind(f, url):
 
 def to_lots(spec, records):
     m, site = spec['map'], spec['source']['url']
-    flt = spec.get('filter')
+    filters = list(spec.get('filters') or [])
+    if spec.get('filter'):
+        filters.append({'field': spec['filter']['field'], 'op': 'in',
+                        'values': [str(spec['filter']['value'])]})
     lots, seen = [], set()
     for rec in records:
         f = flatten(rec)
-        if flt and str(f.get(flt['field'])) != flt['value']:
+        if any((condition['op'] == 'in' and str(f.get(condition['field'])) not in condition['values'])
+               or (condition['op'] in ('ge', 'le') and (
+                   to_num(f.get(condition['field'])) is None
+                   or condition['op'] == 'ge' and to_num(f.get(condition['field'])) < condition['value']
+                   or condition['op'] == 'le' and to_num(f.get(condition['field'])) > condition['value']))
+               for condition in filters):
             continue
         price, area = to_num(f.get(m['price'])), to_num(f.get(m['area']))
         if not price or not area or price < 100_000:
@@ -2241,8 +2311,10 @@ def analyze(url):
             names = [str(r[key]).strip() for r in flat if key and r.get(key)]
             if names:
                 project = max(set(names), key=names.count).title() if max(set(names), key=names.count).isupper() else max(set(names), key=names.count)
-    filt = find_filter(flat, url)
-    groups = None if filt else find_groups(flat)
+    filters = find_filters(flat, url, mapping)
+    filt = next(({'field': item['field'], 'value': item['values'][0]}
+                 for item in filters if item['op'] == 'in' and len(item['values']) == 1), None)
+    groups = None if filters else find_groups(flat)
     log('ищу, как открывается страница квартиры')
     template, confirmed = ((('{' + mapping['url'] + '}', True) if mapping.get('url') else (url, False)) if source['kind'] in ('feed', 'adapter', 'profitbase', 'macro')
                            else find_url_template(mapping, flat, url, html, source))
@@ -2256,7 +2328,7 @@ def analyze(url):
         groups['labels'] = {v: index[v] for v in groups['values'] if v in index}
     hints, page_text = page_hints(url, html) if html else ({}, '')
     draft = {'page': url, 'source': source, 'map': mapping, 'url_template': template,
-             'url_confirmed': confirmed, 'filter': filt, 'name': project or host}
+             'url_confirmed': confirmed, 'filters': filters, 'name': project or host}
     lots = to_lots(draft, records)
     if not lots:
         raise FeedError('Записи нашлись, но ни одной с ценой и площадью')
@@ -2264,10 +2336,13 @@ def analyze(url):
     if source.get('kind') == 'profitbase' and source.get('direct_links'):
         warnings.append('Каталог Profitbase: ссылки лотов ведут на карточки '
                         'smart-catalog.profitbase.ru. Проверь домен посадочных страниц перед запуском рекламы.')
+    if source.get('page_filters') and not filters:
+        warnings.append('В ссылке есть фильтры, но безопасно сопоставить их с полями каталога не удалось. '
+                        'Фид создан по полному каталогу; выбери нужный ЖК в следующем шаге.')
     if source['kind'] == 'html':
         warnings.append('Лоты взяты из HTML страницы. Полнота каталога не подтверждена: '
                         'сайт может подгружать остальные квартиры отдельно.')
-    if source.get('schema') == 'hydra' and urllib.parse.urlsplit(url).query:
+    if source.get('schema') == 'hydra' and urllib.parse.urlsplit(url).query and not filters:
         warnings.append('Загружен полный каталог в продаже. Фильтры страницы могут отличаться: '
                         'проверь состав лотов перед созданием фида.')
     if source.get('schema') == 'graphql' and not source.get('pagination_confirmed'):
