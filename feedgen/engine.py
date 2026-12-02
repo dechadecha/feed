@@ -859,6 +859,9 @@ def discover_browser(page_url):
         if not sample or sum(property_row(row) for row in sample) < minimum:
             continue
         if source['kind'] == 'api':
+            # Браузер мог перехватить запрос после нажатия «Показать ещё».
+            # Перед сохранением источника всегда возвращаем JSON-курсор к началу.
+            source['url'] = catalogs.first_page_url(source['url'])
             parts = urllib.parse.urlsplit(source['url'])
             query_params = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
             try:
@@ -1292,13 +1295,13 @@ NORM_HINTS = {
     'floor': [r'^(floor|floor_?number|floor_?num|number_?floor|level)$', r'^floor_height$', r'^этаж$'],
     'floors_total': [r'floors?_?(count|total|amount)|number_?(of_)?storeys|storeys|этажност'],
     'section': [r'^(section|section_?number|section_?num|entrance|porch|подъезд|секция)$', r'section_?(name|number)'],
-    'building': [r'^(building|building_?number|real_?building_?num|house|house_?number|korpus|corpus|корпус)$',
+    'building': [r'^(building|building_?number|real_?building_?num|house|house_?number|korpus|corpus|object_?title|project_?title|complex_?name|корпус)$',
                  r'build_?number|building_?num|house_?num|корпус'],
     'number': [r'^(number|flat_?number|apartment_?number|number_?on_?site|num)$'],
-    'plan': [r'^(plan|layout|plan_?image|layout_?image|planirovka)$', r'plan|layout|photo|image|picture'],
+    'plan': [r'^(plan|layout|img|plan_?image|layout_?image|planirovka)$', r'plan|layout|photo|image|picture'],
     'url': [r'^(url|link|href|page_?url|lot_?url)$'],
     'finishing': [r'finish|decoration|отделк|renovation'],
-    'due': [r'(ready|completion|end|finish|deadline)_?(date|year|quarter)?$', r'^due|срок|сдач'],
+    'due': [r'(ready|completion|end|finish|deadline|delivery)_?(name|date|year|quarter)?$', r'^due|срок|сдач'],
 }
 
 

@@ -255,6 +255,26 @@ def next_page(payload, current_url, received, page_size, state=None):
             return urljoin(current_url, nxt), total
     parts = urlsplit(current_url)
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    # Некоторые Nuxt/Vue-каталоги передают весь курсор следующим запросом в
+    # одном JSON-параметре. Важно брать ответ сервера целиком: вычисленный нами
+    # offset может отличаться из-за закрепленных или аукционных лотов.
+    embedded = query.get('pagination')
+    cursor = next((c for c in containers if type(c.get('haveItem')) is bool), None)
+    if embedded is not None and cursor is not None:
+        try:
+            previous = json.loads(embedded)
+        except (TypeError, ValueError):
+            previous = None
+        if isinstance(previous, dict):
+            if not cursor['haveItem']:
+                return None, total
+            safe = {key: value for key, value in cursor.items()
+                    if key in ('haveItem', 'page', 'object', 'offset', 'limit')
+                    and (value is None or type(value) in (bool, int, float, str))}
+            if safe:
+                query['pagination'] = json.dumps(safe, ensure_ascii=False,
+                                                 separators=(',', ':'))
+                return urlunsplit(parts._replace(query=urlencode(query))), total
     pages = next((c[k] for c in containers for k in ('pages', 'total_pages', 'last_page', 'pageCount')
                   if isinstance(c.get(k), int)), None)
     if pages is not None:
@@ -278,3 +298,26 @@ def next_page(payload, current_url, received, page_size, state=None):
             raise CatalogError('Каталог отдал только часть лотов без ссылки на следующую страницу')
         return urlunsplit(parts._replace(query=urlencode(query))), total
     return None, total
+
+
+def first_page_url(url):
+    """Возвращает перехваченный API-адрес к началу JSON-пагинации."""
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    raw = query.get('pagination')
+    if raw is None:
+        return url
+    try:
+        cursor = json.loads(raw)
+    except (TypeError, ValueError):
+        return url
+    if not isinstance(cursor, dict) or not any(key in cursor for key in ('page', 'offset', 'haveItem')):
+        return url
+    if 'page' in cursor:
+        cursor['page'] = 1
+    if 'offset' in cursor:
+        cursor['offset'] = 0
+    if 'haveItem' in cursor:
+        cursor['haveItem'] = True
+    query['pagination'] = json.dumps(cursor, ensure_ascii=False, separators=(',', ':'))
+    return urlunsplit(parts._replace(query=urlencode(query)))

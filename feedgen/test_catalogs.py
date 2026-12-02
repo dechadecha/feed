@@ -5,6 +5,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.parse
 from unittest.mock import patch
 
 if os.name == 'nt':
@@ -92,6 +93,35 @@ class CatalogTests(unittest.TestCase):
                             a.replace('offset=0', 'offset=3'): {'results': rows(3, 1), 'total': 4}},
                            {'url': a, 'kind': 'api', 'path': 'results'})
         self.assertEqual(len(actual), 4)
+
+    def test_embedded_json_cursor_uses_server_offset_until_finished(self):
+        cursor1 = {'haveItem': True, 'page': 1, 'object': None, 'offset': 0, 'limit': 3}
+        cursor2 = {'haveItem': True, 'page': 2, 'object': None, 'offset': 4, 'limit': 3}
+        a = BASE + '/api/flats/?pagination=' + urllib.parse.quote(
+            json.dumps(cursor1, separators=(',', ':')))
+        b = BASE + '/api/flats/?pagination=' + urllib.parse.quote(
+            json.dumps(cursor2, separators=(',', ':')))
+        responses = {
+            a: {'data': {'itemList': rows(), 'pagination': cursor2}},
+            b: {'data': {'itemList': rows(3, 2), 'pagination': {
+                'haveItem': False, 'page': 3, 'object': None, 'offset': 6, 'limit': 3}}},
+        }
+        actual = self.load(responses, {'url': a, 'kind': 'api', 'path': 'data.itemList'})
+        self.assertEqual(len(actual), 5)
+
+    def test_captured_embedded_cursor_is_reset_to_first_page(self):
+        cursor = {'haveItem': True, 'page': 2, 'object': None, 'offset': 8, 'limit': 9}
+        url = BASE + '/api/flats/?x=1&pagination=' + urllib.parse.quote(
+            json.dumps(cursor, separators=(',', ':')))
+        parsed = urllib.parse.parse_qs(urllib.parse.urlsplit(catalogs.first_page_url(url)).query)
+        first = json.loads(parsed['pagination'][0])
+        self.assertEqual((first['page'], first['offset'], first['limit']), (1, 0, 9))
+
+    def test_etalon_style_fields_map_without_domain_rules(self):
+        mapping = engine.guess_map(['id', 'price', 'area', 'img', 'objectTitle', 'deliveryName'])
+        self.assertEqual(mapping['plan'], 'img')
+        self.assertEqual(mapping['building'], 'objectTitle')
+        self.assertEqual(mapping['due'], 'deliveryName')
 
     def test_incomplete_and_repeating_pages_fail(self):
         a = BASE + '/api/flats/'
