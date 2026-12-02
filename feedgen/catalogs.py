@@ -173,6 +173,19 @@ def endpoint_urls(page_url, documents):
     return sorted(result, key=priority)[:40]
 
 
+def conventional_endpoint_urls(page_url):
+    """Пробуем стандартную пару /filter/ -> /api/filter/ до загрузки тяжёлых bundle."""
+    parts = urlsplit(page_url)
+    slug = parts.path.rstrip('/').rsplit('/', 1)[-1].lower()
+    # /flats/ часто принадлежит Profitbase, MACRO и другим платформам с особым
+    # протоколом, поэтому без дополнительных признаков угадываем только /filter/.
+    if slug != 'filter':
+        return []
+    endpoint = urljoin(page_url, f'/api/{slug}/')
+    return [urlunsplit(urlsplit(endpoint)._replace(
+        query=urlencode({'limit': 100, 'offset': 0})))]
+
+
 def script_urls(page_url, html):
     urls = [urljoin(page_url, unescape(x)) for x in
             re.findall(r'<script\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']', html, re.I)]

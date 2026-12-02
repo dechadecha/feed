@@ -1191,6 +1191,20 @@ def discover(page_url):
     best = {'kind': 'html', 'url': final}, (cands[0] if cands else [])
     embedded_partial = modern.payload_incomplete(html, score)
     log(f'в HTML: {len(best[1])} записей; проверяю API сайта')
+    # У ряда каталогов /api/filter/ повторяет адрес страницы /filter/. Проверяем
+    # этот безопасный вариант до скачивания больших JS-bundle, но доверяем ему
+    # только после обычной проверки структуры и полной пагинации.
+    for url in catalogs.conventional_endpoint_urls(final):
+        try:
+            body, _, _ = fetch(url, tries=1, timeout=20, accept='application/json')
+            payload = json.loads(text_of(body))
+            source = api_source(url, payload, final, html)
+            records = load_api(source, payload) if source else []
+        except (urllib.error.HTTPError, OSError, ValueError, FeedError):
+            continue
+        if records and source.get('pagination_confirmed'):
+            log(f'API {urllib.parse.urlsplit(url).path}: {len(records)} записей')
+            return source, records, html
     documents = catalog_documents(final, html)
     macro = discover_macro(page_url, documents)
     if macro:

@@ -222,6 +222,12 @@ class CatalogTests(unittest.TestCase):
         ])
         self.assertEqual(urls[0], BASE + '/api/filter/?limit=100&offset=0')
 
+    def test_conventional_endpoint_avoids_bundle_scan(self):
+        self.assertEqual(
+            catalogs.conventional_endpoint_urls(BASE + '/filter/'),
+            [BASE + '/api/filter/?limit=100&offset=0'])
+        self.assertEqual(catalogs.conventional_endpoint_urls(BASE + '/about/'), [])
+
     def test_external_scripts_and_endpoints_excluded(self):
         html = ('<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'
                 '<script src="https://cdn.example.org/chunk.js"></script>')
