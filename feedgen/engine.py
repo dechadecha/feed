@@ -1220,7 +1220,11 @@ def discover(page_url):
             best = source, recs
     # Большие приложения содержат много случайных API. Наблюдать реальный запрос каталога
     # быстрее и точнее, чем по очереди проверять каждый найденный адрес.
-    if best[0]['kind'] == 'html' and not best[1] and len(explicit_urls) > 10:
+    obvious_catalog_api = any(re.search(
+        r'/api/(?:v\d+/)?(?:buildings/)?(?:flats?|apartments?|properties|lots?|units)(?:/|\?|$)',
+        url, re.I) for url in explicit_urls)
+    if (best[0]['kind'] == 'html' and not best[1] and len(explicit_urls) > 10
+            and not obvious_catalog_api):
         log('на странице много динамических API; определяю запрос каталога в браузере')
         browser = discover_browser(final)
         if browser:
@@ -1253,6 +1257,13 @@ def discover(page_url):
             log(f'API {urllib.parse.urlsplit(url).path}: {len(recs)} записей')
             if len(recs) > len(best[1]) or (recs and source.get('schema') == 'hydra'):
                 best = source, recs
+            page_terms = {word.rstrip('s') for word in re.findall(
+                r'[a-z]+', urllib.parse.urlsplit(final).path.lower())}
+            api_terms = {word.rstrip('s') for word in re.findall(
+                r'[a-z]+', urllib.parse.urlsplit(url).path.lower())}
+            catalog_terms = {'flat', 'apartment', 'property', 'lot', 'unit'}
+            if recs and source.get('pagination_confirmed') and page_terms & api_terms & catalog_terms:
+                return source, recs, html
     if best[0]['kind'] == 'html' and (not best[1] or incomplete or embedded_partial):
         log('быстрые способы не дали полный каталог; проверяю запросы страницы в браузере')
         browser = discover_browser(final)

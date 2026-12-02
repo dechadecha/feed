@@ -135,6 +135,11 @@ def endpoint_urls(page_url, documents):
                 continue
             url = urljoin(page_url, value)
             if related_site(page_url, url):
+                if (not urlsplit(url).query and re.search(
+                        r'/api/(?:v\d+/)?(?:buildings/)?(?:flats?|apartments?|properties|lots?|units)/?$',
+                        urlsplit(url).path, re.I)):
+                    urls.append(urlunsplit(urlsplit(url)._replace(
+                        query=urlencode({'limit': 100, 'offset': 0}))))
                 urls.append(url)
     joined = [urljoin(page_url, folder.rstrip('/') + name)
               for folder in dict.fromkeys(folders) for name in dict.fromkeys(files)
@@ -155,7 +160,9 @@ def endpoint_urls(page_url, documents):
 
     def priority(url):
         words = set(re.findall(r'[a-z]+', urlsplit(url).path.lower()))
-        if words & page_words & catalog_words:
+        page_catalog = {word.rstrip('s') for word in page_words & catalog_words}
+        url_catalog = {word.rstrip('s') for word in words & catalog_words}
+        if page_catalog & url_catalog:
             return 0
         if words & catalog_words:
             return 1
