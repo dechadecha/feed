@@ -150,21 +150,6 @@ def external():
     return out
 
 
-def sample_plan(project):
-    """Любая готовая планировка из фидов проекта — для превью шаблона."""
-    folder = os.path.join(DATA, 'feeds')
-    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        with open(os.path.join(folder, name), encoding='utf-8') as fh:
-            s = json.load(fh)
-        if s.get('project') != project:
-            continue
-        img = os.path.join(PUBLIC_DIR, s['slug'], 'img')
-        for f in sorted(os.listdir(img)) if os.path.isdir(img) else []:
-            if f.endswith('.jpg') and not f.startswith('b_'):
-                return os.path.join(img, f)
-    return os.path.join(HERE, 'sample-plan.png')
-
-
 def feeds(user=None):
     folder = os.path.join(DATA, 'feeds')
     out = []
@@ -179,7 +164,7 @@ def feeds(user=None):
         files = status.get('files') or [{'fmt': 'yml', 'file': 'feed.xml', 'label': 'Директ: YML',
                                          'count': status.get('count')}]
         out.append({'slug': s['slug'], 'name': s['name'], 'page': s['page'], 'status': status,
-                    'source_info': s.get('source_info') or {}, 'brand_for': s.get('brand_for') or [],
+                    'source_info': s.get('source_info') or {},
                     'owner': s.get('owner') or '', 'project': s.get('project') or '', 'mine': bool(user and can_edit(user, s)),
                     'files': [{**f, 'url': f'{PUBLIC_URL}/{s["slug"]}/{f["file"]}',
                                'url_ip': f'{PUBLIC_URL_IP}/{s["slug"]}/{f["file"]}' if PUBLIC_URL_IP else '',
@@ -202,27 +187,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?')[0]
-        if path in ('/', '/enrich'):
-            with open(os.path.join(HERE, 'index.html' if path == '/' else 'enrich.html'), 'rb') as fh:
+        if path == '/':
+            with open(os.path.join(HERE, 'index.html'), 'rb') as fh:
                 return self.send(200, fh.read(), 'text/html; charset=utf-8')
         user = who(self.headers)
-        if path in ('/api/brand', '/api/brand/asset'):
-            q = dict(x.split('=', 1) for x in (self.path.split('?', 1) + [''])[1].split('&') if '=' in x)
-            project = next((p for p in projects() if p['id'] == q.get('project')), None)
-            if not project or not can_use_project(user, project):
-                return self.send(404, {'error': 'нет такого проекта'})
-            import brand
-            if path == '/api/brand/asset':
-                kind = q.get('kind')
-                file = brand.asset_path(DATA, project['id'], kind) if kind in ('render', 'logo') else ''
-                if not file or not os.path.exists(file):
-                    return self.send(404, {'error': 'нет картинки'})
-                with open(file, 'rb') as fh:
-                    return self.send(200, fh.read(), 'image/png')
-            inside = [{'slug': f['slug'], 'name': f['name'], 'mine': f['mine'], 'brand_for': f.get('brand_for') or [],
-                       'files': [{'fmt': x['fmt'], 'label': x['label']} for x in f['files'] if x['fmt'] not in ('csv', 'direct_campaign')]}
-                      for f in feeds(user) if f['project'] == project['id']]
-            return self.send(200, {'template': brand.load(DATA, project['id']), 'feeds': inside})
         if path == '/api/me':
             return self.send(200, {'role': user['role']})
         if path == '/api/projects':
@@ -258,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
         if 'application/json' not in self.headers.get('Content-Type', ''):
             return self.send(415, {'error': 'нужен JSON'})
         size = int(self.headers.get('Content-Length') or 0)
-        if size > (16_000_000 if self.path.startswith('/api/brand/') else 200000):
+        if size > 200000:
             return self.send(413, {'error': 'слишком большой запрос'})
         try:
             body = json.loads(self.rfile.read(size) or b'{}')
@@ -283,50 +251,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {'moved': moved})
         if ROLES.get(user['role'], -1) < ROLES['editor']:
             return self.send(403, {'error': 'Только просмотр: создавать и менять фиды нельзя'})
-
-        if path.startswith('/api/brand/'):
-            import base64
-            import brand
-            project = next((p for p in projects() if p['id'] == str(body.get('project') or '')), None)
-            if not project or not can_use_project(user, project):
-                return self.send(403, {'error': 'Это не твой проект'})
-            pid = project['id']
-            try:
-                if path == '/api/brand/save':
-                    return self.send(200, {'template': brand.save(DATA, pid, body)})
-                if path == '/api/brand/upload':
-                    kind = body.get('kind')
-                    if kind not in brand.EXT:
-                        return self.send(400, {'error': 'что загружаем?'})
-                    if body.get('remove'):
-                        return self.send(200, {'template': brand.drop_asset(DATA, pid, kind)})
-                    raw = base64.b64decode(str(body.get('data') or '').split(',', 1)[-1])
-                    return self.send(200, {'template': brand.save_asset(DATA, pid, kind, raw)})
-                if path == '/api/brand/preview':
-                    from PIL import Image
-                    tpl = {**brand.load(DATA, pid), **brand.clean(body)}
-                    plan = sample_plan(pid)
-                    lot = {'rooms': 2, 'area': 55.3, 'price': 39180977, 'oldprice': 43534419, 'floor': '2', 'kind': 'flat', 'finishing': 'с отделкой', 'due': '3 кв. 2027'}
-                    img = brand.card(tpl, Image.open(plan) if plan else None, lot, project['name'], DATA, pid)
-                    return self.send(200, {'image': 'data:image/jpeg;base64,' + base64.b64encode(img).decode()})
-            except (OSError, ValueError) as exc:
-                return self.send(400, {'error': f'Не получилось: {exc if isinstance(exc, ValueError) and str(exc) == "это не SVG" else type(exc).__name__}. '
-                                                f'Нужен файл нужного типа: картинка JPG/PNG, SVG-макет или шрифт TTF/OTF'})
-            m = re.fullmatch(r'/api/brand/feed/([a-z0-9\-]+)', path)
-            if m and SLUG.match(m.group(1)):
-                spec_path = os.path.join(DATA, 'feeds', m.group(1) + '.json')
-                if not os.path.exists(spec_path):
-                    return self.send(404, {'error': 'нет такого фида'})
-                with open(spec_path, encoding='utf-8') as fh:
-                    s = json.load(fh)
-                if not can_edit(user, s) or s.get('project') != pid:
-                    return self.send(403, {'error': 'Это не твой фид'})
-                s['brand_for'] = [f for f in body.get('fmts') or [] if f in (s.get('outputs') or ['yml'])]
-                with open(spec_path + '.tmp', 'w', encoding='utf-8') as fh:
-                    json.dump(s, fh, ensure_ascii=False)
-                os.replace(spec_path + '.tmp', spec_path)
-                return self.send(200, {'job': start(['refresh', s['slug']])})
-            return self.send(404, {'error': 'нет такого адреса'})
 
         if path == '/api/projects/create':
             name = re.sub(r'[<>"]', '', str(body.get('name') or '')).strip()[:60]

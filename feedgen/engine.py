@@ -2120,7 +2120,6 @@ def run_build(spec, records=None, allow_change=False):
         pics[l['id']] = images.get(l['plan'])
         if n % 5 == 0 or n == len(lots):
             log(f'картинки: {n} из {len(lots)}')
-    bpics = branded(spec, lots, pics, images)
     log('записываю фиды')
     outputs = spec.get('outputs') or ['yml']
     spec.setdefault('params', {})
@@ -2131,8 +2130,7 @@ def run_build(spec, records=None, allow_change=False):
         if not part:
             checks[fmt] = {'ok': False, 'text': 'Ни один лот не подошёл: проверь корпуса и этажи'}
             continue
-        use = {k: bpics.get(k) or v for k, v in pics.items()} if fmt in (spec.get('brand_for') or []) else pics
-        built[name] = render(fmt, spec, part, use)
+        built[name] = render(fmt, spec, part, pics)
         checks[fmt] = check(fmt, built[name], len(part), len(lots))
         files.append({'fmt': fmt, 'file': name, 'label': label, 'count': len(part)})
         if fmt == 'direct_realty':
@@ -2155,41 +2153,6 @@ def run_build(spec, records=None, allow_change=False):
     return {'count': len(lots), 'with_old': sum(1 for l in lots if l['oldprice']),
             'images': len(images.used), 'images_failed': len(images.failed),
             'files': files, 'checks': checks}
-
-
-def branded(spec, lots, pics, images):
-    """Брендированные планировки по шаблону проекта — только для площадок из spec['brand_for']."""
-    if not spec.get('brand_for') or not spec.get('project'):
-        return {}
-    import brand
-    from PIL import Image
-    tpl = brand.load(DATA, spec['project'])
-    if not tpl.get('version'):
-        log('обогащение включено, но шаблон проекта не заполнен — беру обычные планировки')
-        return {}
-    out = {}
-    for n, l in enumerate(lots, 1):
-        url = pics.get(l['id'])
-        if not url or (l.get('kind') or 'flat') not in brand.LIVING:   # машиноместа и прочее — обычная картинка
-            continue
-        plan_name = url.rsplit('/', 1)[-1]
-        name = brand.key_of(tpl, l, plan_name)
-        path = os.path.join(images.dir, name)
-        images.used.add(name)
-        if not (os.path.exists(path) and os.path.getsize(path)):
-            try:
-                data = brand.card(tpl, Image.open(os.path.join(images.dir, plan_name)), l, spec['name'], DATA, spec['project'])
-            except Exception as exc:
-                log(f'креатив {l["id"]} не собрался: {type(exc).__name__}')
-                images.used.discard(name)
-                continue
-            with open(path + '.tmp', 'wb') as fh:
-                fh.write(data)
-            os.replace(path + '.tmp', path)
-        out[l['id']] = f'{images.base}/{name}'
-        if n % 20 == 0 or n == len(lots):
-            log(f'креативы: {n} из {len(lots)}')
-    return out
 
 
 def render(fmt, spec, lots, pics):

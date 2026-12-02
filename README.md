@@ -228,7 +228,68 @@ git push origin main
 
 ## Сеть
 
-Генератор обращается к публичным сайтам напрямую. При необходимости можно задать резервные SOCKS-прокси через `FEEDGEN_PROXIES`; адреса, учётные записи и ключи конкретной инфраструктуры хранятся только в `/etc/feed-platform/feedgen.env` и не коммитятся.
+Генератор обращается к публичным сайтам напрямую. При необходимости можно задать резервные SOCKS-прокси через `FEEDGEN_PROXIES`; адреса, учётные записи и ключи конкретной инфраструктуры хранятся только в `/etc/feed-platform/feedgen.env` и не коммитятся. Сборщик карты также работает напрямую, пока в `map.env` не задан стандартный `HTTPS_PROXY`.
+
+### Исходящий SSH/SOCKS-туннель
+
+Если часть источников доступна только из другой сети, основной сервер может держать один исходящий SSH-туннель к отдельному релею. Конкретные IP, логины и ключи в репозиторий не добавляются. Туннель слушает только localhost и не открывает публичный прокси:
+
+```ini
+# /etc/systemd/system/feed-platform-tunnel.service
+[Unit]
+Description=Feed Platform outbound SOCKS tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=feed-platform-tunnel
+ExecStart=/usr/bin/ssh -N -D 127.0.0.1:1081 \
+  -i /var/lib/feed-platform-tunnel/.ssh/id_ed25519 \
+  -o UserKnownHostsFile=/var/lib/feed-platform-tunnel/.ssh/known_hosts \
+  -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+  -o ServerAliveCountMax=3 -o ConnectTimeout=20 -o BatchMode=yes \
+  RELAY_USER@RELAY_HOST
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Локального пользователя и закрытый каталог для отдельного ключа можно создать так:
+
+```bash
+sudo useradd --system --create-home --home-dir /var/lib/feed-platform-tunnel \
+  --shell /usr/sbin/nologin feed-platform-tunnel
+sudo install -d -m 700 -o feed-platform-tunnel -g feed-platform-tunnel \
+  /var/lib/feed-platform-tunnel/.ssh
+sudo install -m 600 -o feed-platform-tunnel -g feed-platform-tunnel \
+  /ПУТЬ/К/ОТДЕЛЬНОМУ/КЛЮЧУ /var/lib/feed-platform-tunnel/.ssh/id_ed25519
+```
+
+Host key релея нужно сверить по независимому каналу и сохранить в `known_hosts`; не отключать `StrictHostKeyChecking`. На релейном сервере отдельной учётной записи разрешается только TCP-forwarding, интерактивный shell и доступ к файлам ей не нужны. После создания unit:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now feed-platform-tunnel
+systemctl is-active feed-platform-tunnel
+ss -lnt | grep '127.0.0.1:1081'
+curl --socks5-hostname 127.0.0.1:1081 https://api.ipify.org
+```
+
+Генератор использует туннель как резервный путь после прямого запроса:
+
+```env
+FEEDGEN_PROXIES=127.0.0.1:1081
+```
+
+Карта может направлять через него серверные запросы к Telegram, LLM, геокодеру и справочникам:
+
+```env
+HTTPS_PROXY=socks5://127.0.0.1:1081
+```
+
+После смены адреса релея обновить `RELAY_HOST`, проверить host key, выполнить `systemctl daemon-reload`, перезапустить unit и повторить обе проверки порта и внешнего IP. Сам факт `active` недостаточен: локальный порт должен слушать, а запрос через SOCKS — проходить.
 
 ## Карта: что автоматизировано и что осталось
 
@@ -252,7 +313,7 @@ git push origin main
 ## Дальше
 
 - Карта проектов включена в общий репозиторий; отдельный `competitor-map` остаётся зеркалом.
-- Машиноместа, кладовые и коммерция для Циана и Авито (нужны их шаблоны); загородные дома; фиды Директа для других ниш; обогащённые планировки.
+- Машиноместа, кладовые и коммерция для Циана и Авито (нужны их шаблоны); загородные дома; фиды Директа для других ниш.
 - При необходимости перенести проекты на отдельный сервер в нужной юрисдикции.
 
 ## TODO / бэклог
