@@ -61,6 +61,11 @@ class CatalogTests(unittest.TestCase):
         actual = self.load({a: {'results': rows(), 'next': b}, b: {'results': rows(3), 'next': None}})
         self.assertEqual(actual, rows() + rows(3))
 
+    def test_explicit_empty_next_confirms_completeness(self):
+        source = {'kind': 'api', 'url': BASE + '/api/flats/', 'path': 'results'}
+        self.load({source['url']: {'results': rows(), 'next': None}}, source)
+        self.assertTrue(source['pagination_confirmed'])
+
     def test_relative_next_and_links(self):
         a, b = BASE + '/api/flats/', BASE + '/api/flats/?page=2'
         actual = self.load({a: {'results': rows(), 'links': {'next': '?page=2'}},
@@ -143,11 +148,24 @@ class CatalogTests(unittest.TestCase):
         first = json.loads(parsed['pagination'][0])
         self.assertEqual((first['page'], first['offset'], first['limit']), (1, 0, 9))
 
+    def test_captured_standard_cursor_is_reset_to_first_page(self):
+        url = BASE + '/api/flats/?limit=100&offset=18&page=2&city=1'
+        parsed = urllib.parse.parse_qs(urllib.parse.urlsplit(catalogs.first_page_url(url)).query)
+        self.assertEqual(parsed['offset'], ['0'])
+        self.assertEqual(parsed['page'], ['1'])
+        self.assertEqual(parsed['city'], ['1'])
+
     def test_etalon_style_fields_map_without_domain_rules(self):
         mapping = engine.guess_map(['id', 'price', 'area', 'img', 'objectTitle', 'deliveryName'])
         self.assertEqual(mapping['plan'], 'img')
         self.assertEqual(mapping['building'], 'objectTitle')
         self.assertEqual(mapping['due'], 'deliveryName')
+
+    def test_actual_price_has_priority_over_list_price(self):
+        mapping = engine.guess_map(['id', 'price', 'actual_price', 'base_price', 'area',
+                                    'flatsplan_type', 'big_layout_png'])
+        self.assertEqual(mapping['price'], 'actual_price')
+        self.assertEqual(mapping['plan'], 'big_layout_png')
 
     def test_incomplete_and_repeating_pages_fail(self):
         a = BASE + '/api/flats/'

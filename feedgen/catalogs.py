@@ -272,6 +272,9 @@ def next_page(payload, current_url, received, page_size, state=None):
         nxt = c.get('next') or c.get('next_page_url') or (links.get('next') if isinstance(links, dict) else None)
         if isinstance(nxt, str) and nxt:
             return urljoin(current_url, nxt), total
+    if any(('next' in c or 'next_page_url' in c
+            or isinstance(c.get('links'), dict) and 'next' in c['links']) for c in containers):
+        state['confirmed'] = True
     parts = urlsplit(current_url)
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     # Некоторые Nuxt/Vue-каталоги передают весь курсор следующим запросом в
@@ -322,23 +325,27 @@ def next_page(payload, current_url, received, page_size, state=None):
 
 
 def first_page_url(url):
-    """Возвращает перехваченный API-адрес к началу JSON-пагинации."""
+    """Возвращает перехваченный API-адрес к началу пагинации."""
     parts = urlsplit(url)
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     raw = query.get('pagination')
-    if raw is None:
-        return url
-    try:
-        cursor = json.loads(raw)
-    except (TypeError, ValueError):
-        return url
-    if not isinstance(cursor, dict) or not any(key in cursor for key in ('page', 'offset', 'haveItem')):
-        return url
-    if 'page' in cursor:
-        cursor['page'] = 1
-    if 'offset' in cursor:
-        cursor['offset'] = 0
-    if 'haveItem' in cursor:
-        cursor['haveItem'] = True
-    query['pagination'] = json.dumps(cursor, ensure_ascii=False, separators=(',', ':'))
+    if raw is not None:
+        try:
+            cursor = json.loads(raw)
+        except (TypeError, ValueError):
+            cursor = None
+        if isinstance(cursor, dict) and any(key in cursor for key in ('page', 'offset', 'haveItem')):
+            if 'page' in cursor:
+                cursor['page'] = 1
+            if 'offset' in cursor:
+                cursor['offset'] = 0
+            if 'haveItem' in cursor:
+                cursor['haveItem'] = True
+            query['pagination'] = json.dumps(cursor, ensure_ascii=False, separators=(',', ':'))
+    # Браузер часто успевает подгрузить вторую страницу до перехвата запроса.
+    # Сбрасываем только стандартный курсор рядом с явным размером страницы.
+    if 'page' in query:
+        query['page'] = '1'
+    if 'offset' in query and any(key in query for key in ('limit', 'per_page', 'perPage')):
+        query['offset'] = '0'
     return urlunsplit(parts._replace(query=urlencode(query)))

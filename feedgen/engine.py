@@ -51,7 +51,7 @@ MSK = timezone(timedelta(hours=3))
 MAX_PAGE = 15 * 1024 * 1024
 MAX_FEED = 80 * 1024 * 1024      # материнские фиды застройщиков бывают большими
 MAX_IMAGE = 12 * 1024 * 1024
-MAX_LOTS = 3000
+MAX_LOTS = 10_000
 MAX_FEEDS = 30
 PAUSE = 0.4            # секунд между запросами к чужому сайту
 MIN_KEEP = 0.3         # лотов стало меньше 30% от прошлого раза — фид не трогаем
@@ -1322,7 +1322,7 @@ def load_records(spec):
 
 HINTS = {
     'id': r'^(uid|uuid|id|guid|code)$',
-    'price': r'discount.*(price|cost)|(price|cost).*discount|^price$|total_cost|цена',
+    'price': r'discount.*(price|cost)|(price|cost).*discount|actual_?(price|cost)|total_cost|цена',
     'oldprice': r'original_price|old_?price|base_?price|^total_cost$|^price$',
     'area': r'^(area|square|total_area|area_total)$|площ',
     'rooms': r'^(rooms?|room_count|rooms_count|bedrooms)$|комнат',
@@ -1331,7 +1331,7 @@ HINTS = {
     'section': r'^(section|section_number|section\.number)$|секци',
     'building': r'^(building|building\.number|korpus|korpus_number|corpus)$|корпус',
     'number': r'^(number|flat_number|apartment_number)$',
-    'plan': r'plan|layout',
+    'plan': r'^(?:big_)?layout(?:_png|_jpg|_image)?$|^(?:floor_)?plan(?:_url|_image)?$',
     'url': r'^(url|link|href|page_url)$',
     'finishing': r'finish|отделк',
     'due': r'completion$|^due|deadline|срок',
@@ -1343,7 +1343,8 @@ HINTS = {
 # section.number понимаются одинаково. Порядок в списке — приоритет.
 NORM_HINTS = {
     'id': [r'^(guid|uuid|uid|id|property_?id|flat_?id|object_?id|external_?id)$', r'(^|_)(guid|uuid)$', r'(^|_)id$'],
-    'price': [r'^(discount_|sale_|final_|real_)?(price|cost)$', r'^total_?(cost|price)$', r'(^|_)price$', r'cost$', r'цена|стоим'],
+    'price': [r'^(actual|discount|sale|final|real)_?(price|cost)$', r'^(price|cost)$',
+              r'^total_?(cost|price)$', r'(^|_)price$', r'cost$', r'цена|стоим'],
     'oldprice': [r'^(old|base|original|full)_?(price|cost)$', r'без_?скидк'],
     'area': [r'^(whole_)?(project_)?(total_)?(area|square)(_total)?$', r'whole.*area|total.*area|area_total|общ.*площ',
              r'^(area|square|sq)$', r'площ'],
@@ -1354,7 +1355,8 @@ NORM_HINTS = {
     'building': [r'^(building|building_?number|real_?building_?num|house|house_?number|korpus|corpus|object_?title|project_?title|complex_?name|корпус)$',
                  r'build_?number|building_?num|house_?num|корпус'],
     'number': [r'^(number|flat_?number|apartment_?number|number_?on_?site|num)$'],
-    'plan': [r'^(plan|layout|img|plan_?image|layout_?image|planirovka)$', r'plan|layout|photo|image|picture'],
+    'plan': [r'^(plan|layout|img|big_?layout(?:_png|_jpg)?|floor_?plan|plan_?image|layout_?image|planirovka)$',
+             r'^(?!.*_type$).*(plan|layout|photo|image|picture)'],
     'url': [r'^(url|link|href|page_?url|lot_?url)$'],
     'finishing': [r'finish|decoration|отделк|renovation'],
     'due': [r'(ready|completion|end|finish|deadline|delivery)_?(name|date|year|quarter)?$', r'^due|срок|сдач'],
