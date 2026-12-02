@@ -106,8 +106,10 @@ class CatalogTests(unittest.TestCase):
             b: {'data': {'itemList': rows(3, 2), 'pagination': {
                 'haveItem': False, 'page': 3, 'object': None, 'offset': 6, 'limit': 3}}},
         }
-        actual = self.load(responses, {'url': a, 'kind': 'api', 'path': 'data.itemList'})
+        source = {'url': a, 'kind': 'api', 'path': 'data.itemList'}
+        actual = self.load(responses, source)
         self.assertEqual(len(actual), 5)
+        self.assertTrue(source['pagination_confirmed'])
 
     def test_captured_embedded_cursor_is_reset_to_first_page(self):
         cursor = {'haveItem': True, 'page': 2, 'object': None, 'offset': 8, 'limit': 9}

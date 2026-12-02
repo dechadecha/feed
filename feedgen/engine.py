@@ -375,6 +375,8 @@ def load_api(source, first=None):
                     raise catalogs.CatalogError(f'Каталог отдал {len(records)} из {total} лотов')
                 if len(records) > MAX_LOTS:
                     raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+                if pagination.get('confirmed'):
+                    source['pagination_confirmed'] = True
                 return catalogs.normalize(records, source)
             if not part or len(records) >= MAX_LOTS:
                 raise catalogs.CatalogError('Каталог не загружен целиком: пустая страница или лимит лотов')

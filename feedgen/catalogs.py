@@ -267,6 +267,7 @@ def next_page(payload, current_url, received, page_size, state=None):
             previous = None
         if isinstance(previous, dict):
             if not cursor['haveItem']:
+                state['confirmed'] = True
                 return None, total
             safe = {key: value for key, value in cursor.items()
                     if key in ('haveItem', 'page', 'object', 'offset', 'limit')
