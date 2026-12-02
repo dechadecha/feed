@@ -1029,11 +1029,11 @@ def discover_browser(page_url):
             except (TypeError, ValueError):
                 pass
         url_priority = bool(re.search(r'/(?:flats?|apartments?|lots?|units?)(?:/|\?|$)', item['url'], re.I))
-        candidates.append((url_priority, len(sample), source))
+        candidates.append((url_priority, len(sample), source, item))
     # Адрес /flats или /apartments и более крупная выборка получают больший приоритет.
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     best = None
-    for priority, _, source in candidates[:3]:
+    for priority, _, source, captured_item in candidates[:3]:
         try:
             if source['kind'] == 'graphql':
                 records = load_graphql(source)
@@ -1052,7 +1052,26 @@ def discover_browser(page_url):
             else:
                 records = load_api(source)
         except (FeedError, OSError, http_errors()):
-            continue
+            # Некоторые публичные API работают только после получения свежей
+            # cookie/CSRF на странице. Не сохраняем секреты: при обновлении
+            # браузер заново проходит тот же публичный сценарий.
+            if source['kind'] not in ('api', 'post_api', 'graphql'):
+                continue
+            parts = urllib.parse.urlsplit(captured_item['url'])
+            session_source = {
+                'kind': 'browser_session', 'page_url': page_url,
+                'session_route': urllib.parse.urlunsplit(
+                    (parts.scheme, parts.netloc, parts.path, '', '')),
+                'request_method': captured_item.get('request_method', captured_item.get('method', 'GET')),
+                'path': source.get('path') or '',
+            }
+            if source.get('schema'):
+                session_source['schema'] = source['schema']
+            try:
+                records = load_browser_session(session_source, responses)
+            except (FeedError, OSError, http_errors()):
+                continue
+            source = session_source
         if records and (best is None or len(records) > len(best[1])):
             best = source, records
         if priority and records:
@@ -1185,6 +1204,46 @@ def load_browser_dom(source, captured=None):
         raise FeedError('Отрисованный каталог больше не содержит карточек объектов')
     source['pagination_confirmed'] = bool(best_group['complete'])
     return best[:MAX_LOTS]
+
+
+def load_browser_session(source, captured=None):
+    """Повторяем публичную браузерную сессию без сохранения cookie и CSRF."""
+    responses = captured if captured is not None else browser_catalog.capture(source['page_url'])
+    records, seen, expected = [], set(), None
+    for item in responses:
+        method = item.get('request_method', item.get('method', 'GET'))
+        if method != source.get('request_method', 'GET') or item.get('method') in (
+                'DOM', 'WS', 'SSE', 'BINARY'):
+            continue
+        parts = urllib.parse.urlsplit(item.get('url', ''))
+        route = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+        if route != source['session_route']:
+            continue
+        try:
+            part = catalogs.collection(dig(item['payload'], source.get('path') or ''))
+        except (KeyError, TypeError, ValueError):
+            continue
+        total, _ = graphql_meta(item['payload'])
+        if total is not None:
+            if expected is not None and total != expected:
+                raise FeedError('Количество объектов сессионного каталога изменилось во время загрузки')
+            expected = total
+        for row in part:
+            identity = next((str(row.get(key)) for key in
+                             ('id', 'flat_id', 'apartment_id', 'unit_id', 'uuid')
+                             if row.get(key) not in (None, '')), None)
+            signature = identity or hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+            if signature not in seen:
+                seen.add(signature)
+                records.append(row)
+    if not records:
+        raise FeedError('Публичная браузерная сессия больше не вернула каталог')
+    if expected is not None and len(records) != expected:
+        raise FeedError(f'Сессионный каталог отдал {len(records)} из {expected} объектов')
+    if len(records) > MAX_LOTS:
+        raise FeedError(f'Каталог превышает лимит {MAX_LOTS} лотов')
+    source['pagination_confirmed'] = expected is not None
+    return catalogs.normalize(records, source)
 
 
 # ─── Источники с особым API (GraphQL и т. п.) ───────────────────────────────
@@ -1448,6 +1507,8 @@ def load_records(spec):
         return load_browser_binary(source)
     if source['kind'] == 'browser_dom':
         return load_browser_dom(source)
+    if source['kind'] == 'browser_session':
+        return load_browser_session(source)
     if source['kind'] == 'macro':
         return load_macro(source)
     if source['kind'] == 'profitbase':
@@ -2385,7 +2446,8 @@ SOURCE_NAMES = {
     'html': 'HTML страницы', 'api': 'JSON API', 'graphql': 'GraphQL API',
     'post_api': 'POST API', 'html_api': 'HTML внутри API', 'browser_ws': 'WebSocket',
     'browser_sse': 'SSE-поток', 'browser_binary': 'бинарный API',
-    'browser_dom': 'DOM браузера', 'paged_html': 'HTML-пагинация Next.js',
+    'browser_dom': 'DOM браузера', 'browser_session': 'публичная браузерная сессия',
+    'paged_html': 'HTML-пагинация Next.js',
     'profitbase': 'Profitbase', 'macro': 'MACRO',
     'adapter': 'специальный адаптер', 'feed': 'готовая выгрузка',
 }

@@ -114,7 +114,7 @@ class ModernFrameworkTests(unittest.TestCase):
         self.assertEqual(actual, rows(0, 5))
         self.assertEqual(refreshed, actual)
 
-    def test_browser_response_that_cannot_be_replayed_is_rejected(self):
+    def test_browser_response_that_needs_fresh_session_is_preserved_safely(self):
         page = '<html><script>window.__NUXT__={}</script></html>'
         responses = [{'url': BASE + '/private/flats', 'payload': {'items': rows(0, 5)}}]
         def fetch(url, **kwargs):
@@ -124,8 +124,10 @@ class ModernFrameworkTests(unittest.TestCase):
         with patch.object(engine, 'fetch', side_effect=fetch), \
              patch.object(engine, 'adapter_for', return_value=(None, None)), \
              patch.object(browser_catalog, 'capture', return_value=responses):
-            with self.assertRaises(engine.FeedError):
-                engine.discover(BASE)
+            source, records, _ = engine.discover(BASE)
+        self.assertEqual(source['kind'], 'browser_session')
+        self.assertEqual(records, rows(0, 5))
+        self.assertNotIn('cookie', json.dumps(source).lower())
 
     def test_many_incidental_endpoints_use_browser_before_probing(self):
         page = '<html><script src="/app.js"></script></html>'
@@ -295,6 +297,23 @@ class ModernFrameworkTests(unittest.TestCase):
         actual = engine.load_browser_dom(source, captured)
         self.assertEqual(len(actual), 6)
         self.assertTrue(source['pagination_confirmed'])
+
+    def test_public_browser_session_refreshes_without_saved_tokens(self):
+        captured = [
+            {'url': BASE + '/api/session/flats?page=1', 'method': 'GET',
+             'request_method': 'GET', 'payload': {'items': rows(0, 2), 'total': 3}},
+            {'url': BASE + '/api/session/flats?page=2', 'method': 'GET',
+             'request_method': 'GET', 'payload': {'items': rows(2, 1), 'total': 3}},
+        ]
+        source = {'kind': 'browser_session', 'page_url': BASE + '/flats',
+                  'session_route': BASE + '/api/session/flats',
+                  'request_method': 'GET', 'path': 'items'}
+        actual = engine.load_browser_session(source, captured)
+        self.assertEqual(actual, rows())
+        self.assertTrue(source['pagination_confirmed'])
+        self.assertNotIn('cookie', json.dumps(source).lower())
+        with patch.object(browser_catalog, 'capture', return_value=captured):
+            self.assertEqual(engine.load_records({'source': source}), rows())
 
     def test_sse_catalog_discovery_and_refresh(self):
         # Один SSE event содержит один лот; загрузчик должен собрать полный список.
