@@ -1428,6 +1428,34 @@ def load_records(spec):
     raise FeedError('На странице больше нет прежнего списка квартир: сайт поменял вёрстку')
 
 
+def load_records_resilient(spec):
+    """При поломке сохранённого источника один раз заново ищем каталог на исходной странице."""
+    try:
+        return load_records(spec)
+    except (FeedError, OSError, KeyError, TypeError, ValueError) as original:
+        page = str(spec.get('page') or '').strip()
+        if not page:
+            raise
+        old_source = dict(spec.get('source') or {})
+        try:
+            source, records, _ = discover(page)
+            candidate = dict(spec)
+            candidate['source'] = source
+            # Новый адрес безопасно принимается только при совместимости с уже
+            # подтверждённым сопоставлением полей, фильтром и шаблоном ссылки.
+            if not to_lots(candidate, records):
+                raise FeedError('новый источник не совместим с сохранёнными полями фида')
+        except Exception as recovery:
+            raise FeedError(f'{original}; повторный поиск источника не помог: {recovery}') from original
+        spec['source'] = source
+        spec['_source_recovered'] = {
+            'old': old_source.get('url') or old_source.get('endpoint') or old_source.get('kind'),
+            'new': source.get('url') or source.get('endpoint') or source.get('kind'),
+        }
+        log(f'источник фида восстановлен: {spec["_source_recovered"]["new"]}')
+        return records
+
+
 # ─── Сопоставление полей ─────────────────────────────────────────────────────
 
 HINTS = {
@@ -2274,7 +2302,7 @@ class CatalogChange(FeedError):
 
 
 def run_build(spec, records=None, allow_change=False):
-    records = load_records(spec) if records is None else records
+    records = load_records_resilient(spec) if records is None else records
     lots = to_lots(spec, records)
     prev = (spec.get('status') or {}).get('count') or 0
     sharp_drop = prev and len(lots) < prev * MIN_KEEP
@@ -2435,6 +2463,10 @@ def refresh(slug, approve=False):
             with open(pending_path(slug), encoding='utf-8') as fh:
                 records = json.load(fh)['records']
         status.update(run_build(spec, records, allow_change=approve))
+        recovered = spec.pop('_source_recovered', None)
+        if recovered:
+            incident('feed_source_recovered', spec, 'Источник каталога найден заново',
+                     f'{recovered.get("old") or "?"} -> {recovered.get("new") or "?"}')
         status.update(ok=f'{datetime.now(MSK):%Y-%m-%d %H:%M}', error=None)
         status.pop('pending', None)
         if approve and os.path.exists(pending_path(slug)):

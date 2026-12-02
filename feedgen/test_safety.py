@@ -40,6 +40,26 @@ class RefreshSafetyTests(unittest.TestCase):
             self.assertNotIn('pending', status)
             self.assertFalse(os.path.exists(os.path.join(data, 'pending', 'demo.json')))
 
+    def test_broken_source_is_rediscovered_only_when_mapping_still_works(self):
+        records = [{'id': '1', 'price': 9_000_000, 'area': 42}]
+        spec = {
+            'page': 'https://site.test/flats',
+            'source': {'kind': 'api', 'url': 'https://site.test/api/old'},
+            'map': {'id': 'id', 'price': 'price', 'area': 'area', 'rooms': None,
+                    'oldprice': None, 'floor': None, 'floors_total': None,
+                    'section': None, 'building': None, 'number': None,
+                    'finishing': None, 'due': None, 'plan': None, 'url': None},
+            'url_template': 'https://site.test/flats',
+            'kinds': ['flat'],
+        }
+        new_source = {'kind': 'api', 'url': 'https://site.test/api/new'}
+        with (patch.object(engine, 'load_records', side_effect=engine.FeedError('404')),
+              patch.object(engine, 'discover', return_value=(new_source, records, ''))):
+            actual = engine.load_records_resilient(spec)
+        self.assertEqual(actual, records)
+        self.assertEqual(spec['source'], new_source)
+        self.assertEqual(spec['_source_recovered']['old'], 'https://site.test/api/old')
+
 
 if __name__ == '__main__':
     unittest.main()
