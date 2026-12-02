@@ -780,9 +780,13 @@ def api_source(url, payload, page_url, html):
     path, records = records_in(payload)
     if not records:
         return None
-    source = {'kind': 'api', 'url': url, 'path': path}
+    source = {'kind': 'api', 'url': url, 'path': path, 'page_url': page_url}
     if catalogs.is_hydra(records):
         source['schema'] = 'hydra'
+        # Hydra часто хранит только относительный хвост SVG, а публичный префикс
+        # объявляет в hydration/bundle страницы. Сохраняем лишь подтверждённый префикс.
+        if re.search(r'(?:/|\\u002F)hydra(?:/|\\u002F)svg', html, re.I):
+            source['asset_prefix'] = urllib.parse.urljoin(page_url, '/hydra/svg/')
         template = catalogs.hydra_template(page_url, html, records)
         if template:
             source['lot_template'] = template

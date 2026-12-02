@@ -265,10 +265,25 @@ def normalize(records, source):
         if str(r.get('st')) != '1':
             continue
         price = next((r[k] for k in ('tcd', 'ptc', 'tc') if r.get(k) is not None), None)
+        oldprice = r.get('tc') if r.get('tc') != price else None
+        plan = r.get('plan') or r.get('layout')
+        if not plan:
+            svg = r.get('svg')
+            plan = svg[0] if isinstance(svg, list) and svg else svg
+        if isinstance(plan, str) and plan:
+            if plan.startswith(('https://', 'http://')):
+                pass
+            elif plan.startswith('/hydra/svg/') and source.get('page_url'):
+                plan = urljoin(source['page_url'], plan)
+            elif source.get('asset_prefix'):
+                plan = source['asset_prefix'].rstrip('/') + '/' + plan.lstrip('/')
+            elif source.get('page_url'):
+                plan = urljoin(source['page_url'], plan)
         row = dict(r)
-        row.update(id=r.get('id') or r.get('_catalog_key'), price=price, oldprice=r.get('tc'),
+        row.update(id=r.get('id') or r.get('_catalog_key'), price=price, oldprice=oldprice,
                    area=r.get('sq'), rooms=r.get('rc'), floor=r.get('f'),
-                   section=r.get('s'), building=r.get('b'), number=r.get('tr_n') or r.get('n'))
+                   section=r.get('s'), building=r.get('b'), number=r.get('tr_n') or r.get('n'),
+                   plan=plan)
         template = source.get('lot_template')
         if template:
             from urllib.parse import quote

@@ -271,6 +271,17 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in result], ['1', '2', '4'])
         self.assertEqual([r['price'] for r in result], [17_000_000, 18_000_000, 18_000_000])
         self.assertEqual(result[0]['url'], BASE + '/choose?building=1&section=2&floor=5&flat=1')
+        self.assertEqual(result[0]['plan'], '/plan.png')
+
+    def test_hydra_relative_svg_uses_evidenced_asset_prefix(self):
+        records = [dict(id='1', st=1, sq=40, rc=1, f=2, s=1, b=3, n=4,
+                        tc=10_000_000, tcd=10_000_000,
+                        svg=['/project/apts/b3-s1-f2-p4.svg'])]
+        result = catalogs.normalize(records, {
+            'schema': 'hydra', 'page_url': BASE + '/search',
+            'asset_prefix': BASE + '/hydra/svg/'})
+        self.assertEqual(result[0]['plan'], BASE + '/hydra/svg/project/apts/b3-s1-f2-p4.svg')
+        self.assertIsNone(result[0]['oldprice'])
 
     def test_hydra_without_ssr_links_uses_bundle_evidence(self):
         js = 'var p=new URLSearchParams({building:b,section:s,floor:f,flat:n});return"".concat(root,"/choose?").concat(p.toString())'
