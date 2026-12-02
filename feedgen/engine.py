@@ -1221,7 +1221,7 @@ def discover(page_url):
     # Большие приложения содержат много случайных API. Наблюдать реальный запрос каталога
     # быстрее и точнее, чем по очереди проверять каждый найденный адрес.
     obvious_catalog_api = any(re.search(
-        r'/api/(?:v\d+/)?(?:buildings/)?(?:flats?|apartments?|properties|lots?|units)(?:/|\?|$)',
+        r'/api/(?:v\d+/)?(?:buildings/)?(?:flats?|apartments?|properties|lots?|units|filter)(?:/|\?|$)',
         url, re.I) for url in explicit_urls)
     if (best[0]['kind'] == 'html' and not best[1] and len(explicit_urls) > 10
             and not obvious_catalog_api):
@@ -1261,7 +1261,7 @@ def discover(page_url):
                 r'[a-z]+', urllib.parse.urlsplit(final).path.lower())}
             api_terms = {word.rstrip('s') for word in re.findall(
                 r'[a-z]+', urllib.parse.urlsplit(url).path.lower())}
-            catalog_terms = {'flat', 'apartment', 'property', 'lot', 'unit'}
+            catalog_terms = {'flat', 'apartment', 'property', 'lot', 'unit', 'filter'}
             if recs and source.get('pagination_confirmed') and page_terms & api_terms & catalog_terms:
                 return source, recs, html
     if best[0]['kind'] == 'html' and (not best[1] or incomplete or embedded_partial):

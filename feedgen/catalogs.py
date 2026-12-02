@@ -136,7 +136,7 @@ def endpoint_urls(page_url, documents):
             url = urljoin(page_url, value)
             if related_site(page_url, url):
                 if (not urlsplit(url).query and re.search(
-                        r'/api/(?:v\d+/)?(?:buildings/)?(?:flats?|apartments?|properties|lots?|units)/?$',
+                        r'/api/(?:v\d+/)?(?:buildings/)?(?:flats?|apartments?|properties|lots?|units|filter)/?$',
                         urlsplit(url).path, re.I)):
                     urls.append(urlunsplit(urlsplit(url)._replace(
                         query=urlencode({'limit': 100, 'offset': 0}))))
@@ -154,7 +154,7 @@ def endpoint_urls(page_url, documents):
                 composed.append(urlunsplit(parts._replace(query=urlencode({'limit': 100, 'page': 1}))))
     result = list(dict.fromkeys(composed + joined + urls))
     page_words = set(re.findall(r'[a-z]+', urlsplit(page_url).path.lower()))
-    catalog_words = {'flat', 'flats', 'apartment', 'apartments', 'commercial',
+    catalog_words = {'flat', 'flats', 'apartment', 'apartments', 'commercial', 'filter',
                      'commercials', 'parking', 'parkings', 'storeroom',
                      'storerooms', 'property', 'properties', 'lot', 'lots', 'units'}
 

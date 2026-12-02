@@ -216,6 +216,12 @@ class CatalogTests(unittest.TestCase):
         urls = catalogs.endpoint_urls(BASE + '/flat/', ['fetch("/api/flats/")'])
         self.assertEqual(urls[0], BASE + '/api/flats/?limit=100&offset=0')
 
+    def test_generic_filter_endpoint_on_filter_page_gets_priority(self):
+        urls = catalogs.endpoint_urls(BASE + '/filter/', [
+            'fetch("/api/news/"); fetch("/api/filter/")'
+        ])
+        self.assertEqual(urls[0], BASE + '/api/filter/?limit=100&offset=0')
+
     def test_external_scripts_and_endpoints_excluded(self):
         html = ('<script src="https://evil.org/a.js"></script><script src="/app.js"></script>'
                 '<script src="https://cdn.example.org/chunk.js"></script>')
