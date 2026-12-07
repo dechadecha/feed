@@ -5,9 +5,25 @@ import unittest
 from unittest.mock import patch
 
 import engine
+import formats
 
 
 class RefreshSafetyTests(unittest.TestCase):
+    def test_internal_api_values_are_removed_from_public_lot(self):
+        lot = {'id': '1', 'floor': '7', 'section': '3',
+               'finishing': 'masterWardrobeBathroom, Чистовая, bayWindow',
+               'due': 'fourth_quarter 2029', 'building': 'Корпус 1'}
+        clean = formats.public_lot(lot)
+        self.assertEqual(clean['finishing'], 'Чистовая')
+        self.assertEqual(clean['due'], '2029')
+        self.assertEqual(clean['section'], '3')
+        self.assertNotIn('masterWardrobeBathroom', str(clean))
+        self.assertNotIn('bayWindow', str(clean))
+
+    def test_public_text_keeps_normal_russian_description(self):
+        self.assertEqual(formats.public_text('Мастер-спальня с гардеробной и ванной'),
+                         'Мастер-спальня с гардеробной и ванной')
+
     def test_source_summary_marks_validated_platform_complete(self):
         info = engine.source_info({'kind': 'api', 'schema': 'idalite', 'url': 'https://site/api'}, 93, 93)
         self.assertEqual(info['completeness'], 'confirmed')

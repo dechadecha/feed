@@ -50,6 +50,29 @@ DEFAULTS = {'seller': 'застройщик', 'deal_status': 'продажа о�
             'house_type': 'Монолитный', 'decoration': 'Чистовая', 'rights': 'Застройщик',
             'state': 'unfinished'}
 
+# В открытых JSON-каталогах иногда встречаются внутренние значения вроде
+# masterWardrobeBathroom или floor_plan. Это имена полей для разработчиков, а не
+# текст для покупателя. Не даём им попасть ни в один из выходных форматов.
+TECHNICAL_VALUE = re.compile(
+    r'(?<![A-Za-z0-9])(?:[a-z][a-z0-9]{2,}(?:[A-Z][A-Za-z0-9]*)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![A-Za-z0-9])')
+PUBLIC_FIELDS = ('floor', 'floors_total', 'section', 'building', 'number', 'finishing', 'due', 'type')
+
+
+def public_text(value):
+    """Убирает из человекочитаемого значения необработанные ключи API."""
+    text = TECHNICAL_VALUE.sub(' ', str(value or ''))
+    text = re.sub(r'\s+', ' ', text)
+    return text.strip(' ,;.:-')
+
+
+def public_lot(lot):
+    """Копия лота с очищенными полями, которые выводятся человеку."""
+    clean = dict(lot)
+    for key in PUBLIC_FIELDS:
+        if key in clean and isinstance(clean[key], str):
+            clean[key] = public_text(clean[key]) or None
+    return clean
+
 
 def kind(lot):
     k = lot.get('kind') or 'flat'

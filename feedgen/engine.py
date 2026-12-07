@@ -2614,6 +2614,9 @@ def run_build(spec, records=None, allow_change=False):
                              'message': message + ' — изменение ждёт подтверждения'}, records)
     if not lots:
         raise FeedError('Нельзя подтвердить пустой каталог: в нём нет ни одного подходящего лота')
+    # Форматы получают только человекочитаемые значения. Внутренние camelCase и
+    # snake_case ключи сайта не должны оказаться в объявлениях или CSV.
+    lots = [formats.public_lot(lot) for lot in lots]
     top = {}
     for l in lots:
         n = formats.int_of(l['floor'])
