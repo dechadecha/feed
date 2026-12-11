@@ -15,7 +15,7 @@ from .normalize import developer_key, name_key
 from .regions import REGION_NAMES, geo_code
 
 # Для исследовательской карты полезны не только продажи сегодня, но и недавно
-# завершённые проекты. Стадия «Ввод» позволяет при необходимости скрыть их фильтром.
+# завершённые проекты. Стадия «Сдан» позволяет при необходимости скрыть их фильтром.
 COMPLETED_YEARS = int(os.getenv("DOMRF_COMPLETED_YEARS", "4"))
 CUTOFF = date.today().replace(year=date.today().year - COMPLETED_YEARS, month=1, day=1).isoformat()
 LOCALITY_RE = re.compile(

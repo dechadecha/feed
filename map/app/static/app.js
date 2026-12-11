@@ -7,7 +7,7 @@ const STAGES = {
   permits: { label: "Согласования", color: "#1f5fbf", group: "future" },
   construction: { label: "Стройка", color: "#0e7490", group: "now" },
   sales: { label: "Продажи", color: "#15803d", group: "now" },
-  commissioned: { label: "Ввод", color: "#374151", group: "done" },
+  commissioned: { label: "Сдан", color: "#374151", group: "done" },
 };
 const TYPE_LABELS = {
   flats: "Квартиры",
