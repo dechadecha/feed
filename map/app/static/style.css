@@ -120,6 +120,8 @@ input[type=checkbox]:hover { border-color: var(--accent); }
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
 }
 .menu label { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
 .menu label:hover { background: var(--bg); }

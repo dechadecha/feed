@@ -52,23 +52,25 @@ def spatial_cell(lat: float, lon: float) -> tuple[int, int]:
 
 def find_match(conn, item: dict, plots_by_name: dict, spatial: dict) -> tuple:
     """Возвращает участок и причину. Близость без того же застройщика совпадением не считаем."""
+    item_geo = item.get("geo") or "moscow"
     keys = [("адрес", plot_key(short_address(item)))] if short_address(item) else []
     keys.append(("название", f"name:{name_key(item['name'])}"))
     for reason, key in keys:
         row = conn.execute(
-            "SELECT p.* FROM plots p JOIN aliases a ON a.plot_id = p.id WHERE a.key = ?", (key,)
+            "SELECT p.* FROM plots p JOIN aliases a ON a.plot_id = p.id WHERE a.key = ? AND p.geo = ?",
+            (key, item_geo),
         ).fetchone()
         if row:
             return row, reason
     target = name_key(item["name"])
-    if plots_by_name.get(target):
-        return plots_by_name[target][0], "название"
+    if plots_by_name.get((item_geo, target)):
+        return plots_by_name[(item_geo, target)][0], "название"
     if item.get("lat") is None:
         return None, None
     developer = resolve(item.get("developer"))[0]
     cell = spatial_cell(item["lat"], item["lon"])
     candidates = [plot for dy in (-1, 0, 1) for dx in (-1, 0, 1)
-                  for plot in spatial.get((cell[0] + dy, cell[1] + dx), [])]
+                  for plot in spatial.get((item_geo, cell[0] + dy, cell[1] + dx), [])]
     near = [p for p in candidates
             if distance(item["lat"], item["lon"], p["lat"], p["lon"]) <= NEAR_METERS]
     same = [p for p in near if developer and resolve(p["developer"])[0] == developer]
@@ -120,6 +122,9 @@ def apply_match(conn, row, item: dict, keys: list[str]) -> None:
         (item["name"], item.get("developer"), json.dumps(fields, ensure_ascii=False),
          json.dumps(sorted(types)), stage, item.get("geo"), exact, row["id"]),
     )
+    # Для собственных записей ДОМ.РФ обновляем связку «бренд / юрлицо» при каждом снимке.
+    if row["source"] == "domrf" and (item.get("source") or "cian") == "domrf":
+        conn.execute("UPDATE plots SET developer = ? WHERE id = ?", (item.get("developer"), row["id"]))
     if item.get("lat") is not None and row["precision"] != "manual":
         conn.execute("UPDATE plots SET lat = ?, lon = ?, precision = 'cian' WHERE id = ?",
                      (item["lat"], item["lon"], row["id"]))
@@ -135,13 +140,15 @@ def insert_object(conn, item: dict, keys: list[str]) -> None:
     for name in ("deadline", "price"):
         if item.get(name):
             fields[name] = item[name]
+    source = item.get("source") or "cian"
     plot_id = conn.execute(
         """INSERT INTO plots (key, zu_name, object_name, name_status, developer, geo, address, district, lat, lon,
                               precision, types, stage, fields, summary, source, verified, first_seen, last_seen)
-           VALUES (?, ?, ?, 'named', ?, ?, ?, ?, ?, ?, 'cian', ?, ?, ?, ?, 'cian', 1, ?, ?)""",
-        (f"cian-{item['id']}", short_address(item) or item["name"], item["name"], item.get("developer"),
-         item.get("geo") or "moscow", item.get("address"), item.get("district"), item["lat"], item["lon"], json.dumps(item["types"]),
-         "commissioned" if item.get("built") else "sales", json.dumps(fields, ensure_ascii=False), item["status"], today, today),
+           VALUES (?, ?, ?, 'named', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+        (f"{source}-{item['id']}", short_address(item) or item["name"], item["name"], item.get("developer"),
+         item.get("geo") or "r77", item.get("address"), item.get("district"), item["lat"], item["lon"],
+         item.get("precision") or source, json.dumps(item["types"]),
+         "commissioned" if item.get("built") else "sales", json.dumps(fields, ensure_ascii=False), item["status"], source, today, today),
     ).lastrowid
     for key in keys:
         conn.execute("INSERT OR IGNORE INTO aliases VALUES (?, ?)", (key, plot_id))
@@ -154,21 +161,23 @@ def run(conn, items: list[dict]) -> dict:
     spatial = defaultdict(list)
     for plot in plots:
         if plot["object_name"]:
-            plots_by_name[name_key(plot["object_name"])].append(plot)
+            plots_by_name[(plot["geo"], name_key(plot["object_name"]))].append(plot)
         if plot["lat"] is not None:
-            spatial[spatial_cell(plot["lat"], plot["lon"])].append(plot)
+            cell = spatial_cell(plot["lat"], plot["lon"])
+            spatial[(plot["geo"], cell[0], cell[1])].append(plot)
     for item in items:
         item["developer"] = developer_name(item.get("developer"))
         keys = [f"name:{name_key(item['name'])}"]
         if short_address(item):
             keys.append(plot_key(short_address(item)))
         # тот же ЖК мог прийти из прошлой выгрузки ЦИАН под тем же ID
-        row = conn.execute("SELECT * FROM plots WHERE key = ?", (f"cian-{item['id']}",)).fetchone()
-        reason = "тот же ID ЦИАН"
+        source = item.get("source") or "cian"
+        row = conn.execute("SELECT * FROM plots WHERE key = ?", (f"{source}-{item['id']}",)).fetchone()
+        reason = f"тот же ID {source}"
         if row is None:
             row, reason = find_match(conn, item, plots_by_name, spatial)
         if row is not None:
-            if row["source"] == "cian" or not row["verified"]:
+            if row["source"] in {"cian", "domrf"} or not row["verified"]:
                 apply_match(conn, row, item, keys)
             result["matched"] += 1
             log.info("совпало (%s): %s -> %s", reason, item["name"], row["zu_name"])

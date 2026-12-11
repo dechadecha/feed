@@ -97,7 +97,9 @@ def test_password_required(tmp_path, monkeypatch):
     assert client.get("/map/api/plots").status_code == 401
     assert client.get("/map/api/plots", headers=bad).status_code == 401
     assert client.get("/map/health").status_code == 200
-    assert client.get("/map/api/plots", headers=good).json() == []
+    assert client.get("/map/api/plots", headers=good).json() == {
+        "items": [], "total": 0, "offset": 0, "limit": 500,
+    }
 
 
 def test_existing_database_gets_moscow_geo(tmp_path, monkeypatch):

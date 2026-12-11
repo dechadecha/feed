@@ -41,13 +41,14 @@ SOURCES = {
     "yandex": "https://realty.yandex.ru/newbuildings.tsv",
     "avito": "https://autoload.avito.ru/format/New_developments.xml",
 }
-REGIONS = {"Москва": "msk", "Московская область": "mo", "Санкт-Петербург": "spb",
-           "Ленинградская область": "spb", "Свердловская область": "ekb",
-           "Новосибирская область": "nsk", "Республика Татарстан": "kzn", "Татарстан": "kzn",
-           "Нижегородская область": "nn"}
-BBOXES = {"moscow": (54.20, 35.10, 57.00, 40.25), "spb": (58.75, 27.70, 61.35, 32.10),
-          "ekb": (56.55, 60.20, 57.15, 61.10), "nsk": (53.55, 75.00, 56.90, 85.00),
-          "kzn": (53.90, 47.20, 56.80, 54.50), "nn": (54.40, 41.70, 58.10, 47.80)}
+REGIONS = {"Москва": "r77", "Московская область": "r50", "Санкт-Петербург": "r78",
+           "Ленинградская область": "r47", "Свердловская область": "r66",
+           "Новосибирская область": "r54", "Республика Татарстан": "r16", "Татарстан": "r16",
+           "Нижегородская область": "r52"}
+BBOXES = {"r77": (55.10, 36.80, 56.05, 37.98), "r50": (54.20, 35.10, 57.00, 40.25),
+          "r78": (59.60, 29.40, 60.30, 30.80), "r47": (58.75, 27.70, 61.35, 32.10),
+          "r66": (56.55, 60.20, 57.15, 61.10), "r54": (53.55, 75.00, 56.90, 85.00),
+          "r16": (53.90, 47.20, 56.80, 54.50), "r52": (54.40, 41.70, 58.10, 47.80)}
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4}
 
 
@@ -68,19 +69,19 @@ def download(client: httpx.Client, name: str) -> bytes:
 
 def region_of(text: str) -> str | None:
     if "Ленинградская обл" in text or "Санкт-Петербург" in text:
-        return "spb"
+        return "r47" if "Ленинградская" in text else "r78"
     if "Екатеринбург" in text:
-        return "ekb"
+        return "r66"
     if "Новосибирская обл" in text or "Новосибирск" in text:
-        return "nsk"
+        return "r54"
     if "Татарстан" in text or "Казань" in text:
-        return "kzn"
+        return "r16"
     if "Нижегородская обл" in text or "Нижний Новгород" in text:
-        return "nn"
+        return "r52"
     if "Московская обл" in text:
-        return "mo"
+        return "r50"
     if "Москва" in text:
-        return "msk"
+        return "r77"
     return None
 
 
@@ -114,7 +115,7 @@ def parse_avito(data: bytes) -> dict:
         if not code:
             continue
         for city in region.iter("City"):
-            if code == "ekb" and (city.get("name") or "").strip() != "Екатеринбург":
+            if code == "r66" and (city.get("name") or "").strip() != "Екатеринбург":
                 continue
             for obj in city.iter("Object"):
                 out[key(obj.get("name") or "", code)] = {
@@ -141,7 +142,7 @@ def parse_cian(data: bytes) -> dict:
             continue
         houses = obj.findall("houses/house")
         address = (houses[0].findtext("address") if houses else None) or obj.findtext("address") or ""
-        if region == "ekb" and "Екатеринбург" not in address:
+        if region == "r66" and "Екатеринбург" not in address:
             continue
         street, house = split_house(houses[0].findtext("name") if houses else "")
         out[key(name, region)] = {
@@ -167,7 +168,7 @@ def parser_selling() -> set[str]:
     out = set()
     for r in rows:
         if re.search(r"\d+\s*шт", r.get("Наличие лотов в продаже") or ""):
-            out |= {key(r.get("Проект") or "", "msk"), key(r.get("Проект") or "", "mo")}
+            out |= {key(r.get("Проект") or "", "r77"), key(r.get("Проект") or "", "r50")}
     return out
 
 
@@ -203,7 +204,7 @@ def build_items(cian: dict, yandex: dict, avito: dict, selling: set[str] = froze
         items.append({
             "id": c["id"] if c else (f"y{y['id']}" if y else f"a{a['id']}"),
             "name": title, "developer": a["developer"] if a else None,
-            "geo": "moscow" if base["region"] in {"msk", "mo"} else base["region"],
+            "geo": base["region"],
             "status": status, "done": skip, "built": built, "deadline": deadline, "types": ["flats"],
             "street": street, "house": house, "address": base["address"], "full_address": base["address"],
             "district": None, "lat": None, "lon": None, "price": None,

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from . import config, db
 from .normalize import GEOS, NAME_STATUSES, STAGES, TYPES
+from .regions import REGION_NAMES
 
 if not config.APP_PASSWORD:
     raise SystemExit("Задай APP_PASSWORD в .env: без пароля сервис не запускается")
@@ -74,21 +75,39 @@ def meta():
     conn = db.connect()
     try:
         last = conn.execute("SELECT max(date) AS d, count(*) AS n FROM posts").fetchone()
+        geos = []
+        for row in conn.execute("""SELECT geo, count(*) count, avg(lat) lat, avg(lon) lon
+                                   FROM plots WHERE hidden = 0 AND lat IS NOT NULL
+                                   GROUP BY geo ORDER BY count(*) DESC"""):
+            code = int(row["geo"][1:]) if row["geo"].startswith("r") and row["geo"][1:].isdigit() else None
+            geos.append({"value": row["geo"], "label": REGION_NAMES.get(code, row["geo"]),
+                         "count": row["count"], "center": [row["lon"], row["lat"]], "zoom": 7})
+        total = conn.execute("SELECT count(*) FROM plots WHERE hidden = 0").fetchone()[0]
         return {"map_style": config.MAP_STYLE_URL, "map_style_dark": config.MAP_STYLE_DARK_URL,
                 "channel": config.TG_CHANNEL,
-                "last_post": last["d"], "posts": last["n"], "llm": bool(config.LLM_API_KEY)}
+                "last_post": last["d"], "posts": last["n"], "llm": bool(config.LLM_API_KEY),
+                "geos": geos, "plots_total": total}
     finally:
         conn.close()
 
 
 @router.get("/api/plots")
-def list_plots():
+def list_plots(offset: int = 0, limit: int = 500, geo: str | None = None):
     conn = db.connect()
     try:
-        rows = conn.execute("SELECT * FROM plots WHERE hidden = 0 ORDER BY last_seen DESC").fetchall()
+        limit = max(1, min(limit, 2000))
+        where, params = "hidden = 0", []
+        if geo:
+            where += " AND geo = ?"
+            params.append(geo)
+        total = conn.execute(f"SELECT count(*) FROM plots WHERE {where}", params).fetchone()[0]
+        rows = conn.execute(f"""SELECT * FROM plots WHERE {where}
+            ORDER BY CASE geo WHEN 'r77' THEN 0 WHEN 'r50' THEN 1 ELSE 2 END, last_seen DESC
+            LIMIT ? OFFSET ?""", [*params, limit, max(0, offset)]).fetchall()
         counts = {r["plot_id"]: r["n"] for r in conn.execute(
             "SELECT plot_id, count(*) AS n FROM events GROUP BY plot_id")}
-        return [{**db.plot_to_dict(r), "events_count": counts.get(r["id"], 0)} for r in rows]
+        return {"items": [{**db.plot_to_dict(r), "events_count": counts.get(r["id"], 0)} for r in rows],
+                "total": total, "offset": offset, "limit": limit}
     finally:
         conn.close()
 

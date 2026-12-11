@@ -5,7 +5,7 @@ import re
 STAGES = ["rumor", "land_sale", "concept", "permits", "construction", "sales", "commissioned"]
 TYPES = ["flats", "apartments", "offices", "retail", "venues", "other_commercial", "land"]
 NAME_STATUSES = ["named", "working", "none"]
-GEOS = ["moscow", "spb", "ekb", "nsk", "kzn", "nn"]
+GEOS = [f"r{code:02d}" for code in (*range(1, 80), 83, 86, 87, 89, 90, 91, 92, 93, 94, 95)]
 
 _STREET_WORDS = (
     r"улица|ул|шоссе|ш|проспект|пр-т|просп|переулок|пер|проезд|пр-д|"

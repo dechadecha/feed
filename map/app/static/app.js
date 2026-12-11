@@ -23,7 +23,7 @@ const TYPE_TREE = [
   { label: "Коммерческая", children: ["offices", "retail", "venues", "other_commercial"] },
   { label: null, children: ["land"] },
 ];
-const GEOS = {
+let GEOS = {
   moscow: { label: "Москва и МО", center: [37.62, 55.75], zoom: 9 },
   spb: { label: "Санкт-Петербург и ЛО", center: [30.31, 59.94], zoom: 9 },
   ekb: { label: "Екатеринбург", center: [60.60, 56.84], zoom: 10 },
@@ -49,6 +49,8 @@ const state = {
   stages: new Set(Object.keys(STAGES)),
   developers: new Set(),
   geo: null,
+  plotsTotal: 0,
+  loadedGeos: new Set(),
   objects: new Set(),
   sort: { key: "last_seen", direction: -1 },
   query: "",
@@ -257,7 +259,8 @@ function fitToVisible() {
 function buildGeoFilter(root) {
   const button = el("button", { type: "button", textContent: "География" });
   const menu = el("div", { className: "menu", hidden: true });
-  const options = [["", "Вся карта"], ...Object.entries(GEOS).map(([value, geo]) => [value, geo.label])];
+  const options = [["", "Вся карта"], ...Object.entries(GEOS).map(([value, geo]) =>
+    [value, `${geo.label}${geo.count ? ` (${geo.count})` : ""}`])];
   const inputs = new Map();
   const refresh = () => {
     button.textContent = state.geo ? GEOS[state.geo].label : "География";
@@ -266,8 +269,9 @@ function buildGeoFilter(root) {
   };
   options.forEach(([value, label]) => {
     const input = el("input", { type: "radio", name: "geo-filter", value });
-    input.addEventListener("change", () => {
+    input.addEventListener("change", async () => {
       state.geo = value || null;
+      if (state.geo) await ensureGeoLoaded(state.geo);
       refresh();
       render();
       if (state.geo) {
@@ -419,7 +423,8 @@ function renderMarkers(visible) {
 }
 
 function renderList(visible) {
-  $("rows").replaceChildren(...visible.map((p) => {
+  const rows = visible.slice(0, 300);
+  $("rows").replaceChildren(...rows.map((p) => {
     const dot = el("i");
     dot.style.background = STAGES[p.stage].color;
     const row = el("tr", { className: p.id === state.selectedId ? "selected" : "" },
@@ -483,9 +488,10 @@ function render() {
   // попадают в кластеры. Записи без точки остаются доступны в списке ниже.
   const mapped = visible.filter((p) => p.lat !== null && p.lon !== null);
   const withoutCoordinates = visible.length - mapped.length;
-  $("counter").textContent = withoutCoordinates
+  const loading = state.plots.length < state.plotsTotal ? ` · загружено ${state.plots.length} из ${state.plotsTotal}` : "";
+  $("counter").textContent = (withoutCoordinates
     ? `На карте ${mapped.length} из ${visible.length} · без координат ${withoutCoordinates}`
-    : `На карте ${mapped.length} из ${visible.length}`;
+    : `На карте ${mapped.length} из ${visible.length}`) + loading;
   renderSortHeaders();
   renderMarkers(visible);
   renderList(visible);
@@ -753,8 +759,10 @@ async function loadRole() {
 }
 
 async function start() {
-  const [meta, plots, canEdit] = await Promise.all([api("api/meta"), api("api/plots"), loadRole()]);
-  state.plots = plots;
+  const [meta, page, canEdit] = await Promise.all([api("api/meta"), api("api/plots?offset=0&limit=500"), loadRole()]);
+  GEOS = Object.fromEntries((meta.geos || []).map((geo) => [geo.value, geo]));
+  state.plots = page.items;
+  state.plotsTotal = page.total;
   state.canEdit = canEdit;
   if (!canEdit) $("only-review").closest("label").hidden = true;
   map = new maplibregl.Map({ container: "map", style: setupThemeToggle(meta), center: [37.62, 55.75], zoom: 10.3 });
@@ -763,6 +771,35 @@ async function start() {
   map.on("moveend", drawMarkers);
   buildFilters();
   render();
+  loadRemaining(page.items.length);
+}
+
+function mergePlots(items) {
+  const known = new Set(state.plots.map((plot) => plot.id));
+  state.plots.push(...items.filter((plot) => !known.has(plot.id)));
+}
+
+async function ensureGeoLoaded(geo) {
+  if (state.loadedGeos.has(geo)) return;
+  let offset = 0;
+  while (true) {
+    const page = await api(`api/plots?geo=${encodeURIComponent(geo)}&offset=${offset}&limit=1000`);
+    mergePlots(page.items);
+    offset += page.items.length;
+    if (!page.items.length || offset >= page.total) break;
+  }
+  state.loadedGeos.add(geo);
+}
+
+async function loadRemaining(offset) {
+  while (offset < state.plotsTotal) {
+    const page = await api(`api/plots?offset=${offset}&limit=500`);
+    if (!page.items.length) break;
+    mergePlots(page.items);
+    offset += page.items.length;
+    render();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
 }
 
 start().catch((error) => {
