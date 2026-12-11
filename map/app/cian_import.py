@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import sys
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from .normalize import STAGES, developer_name, main_house, name_key, plot_key, s
 
 log = logging.getLogger("cian_import")
 NEAR_METERS = 200
+SPATIAL_STEP = 0.01
 
 
 def distance(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> float:
@@ -44,7 +46,11 @@ def same_house(item: dict, plot) -> bool:
             and main_house(house) == main_house(item["house"]) != "")
 
 
-def find_match(conn, item: dict, plots: list) -> tuple:
+def spatial_cell(lat: float, lon: float) -> tuple[int, int]:
+    return int(lat / SPATIAL_STEP), int(lon / SPATIAL_STEP)
+
+
+def find_match(conn, item: dict, plots_by_name: dict, spatial: dict) -> tuple:
     """Возвращает участок и причину. Близость без того же застройщика совпадением не считаем."""
     keys = [("адрес", plot_key(short_address(item)))] if short_address(item) else []
     keys.append(("название", f"name:{name_key(item['name'])}"))
@@ -55,14 +61,16 @@ def find_match(conn, item: dict, plots: list) -> tuple:
         if row:
             return row, reason
     target = name_key(item["name"])
-    for plot in plots:
-        if plot["object_name"] and name_key(plot["object_name"]) == target:
-            return plot, "название"
+    if plots_by_name.get(target):
+        return plots_by_name[target][0], "название"
     if item.get("lat") is None:
         return None, None
     developer = resolve(item.get("developer"))[0]
-    near = [p for p in plots if p["lat"] is not None
-            and distance(item["lat"], item["lon"], p["lat"], p["lon"]) <= NEAR_METERS]
+    cell = spatial_cell(item["lat"], item["lon"])
+    candidates = [plot for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                  for plot in spatial.get((cell[0] + dy, cell[1] + dx), [])]
+    near = [p for p in candidates
+            if distance(item["lat"], item["lon"], p["lat"], p["lon"]) <= NEAR_METERS]
     same = [p for p in near if developer and resolve(p["developer"])[0] == developer]
     if same:
         return same[0], "рядом и тот же застройщик"
@@ -141,9 +149,16 @@ def insert_object(conn, item: dict, keys: list[str]) -> None:
 
 def run(conn, items: list[dict]) -> dict:
     result = {"matched": 0, "added": 0, "no_coords": 0, "skipped_done": 0, "review": []}
+    plots = conn.execute("SELECT * FROM plots WHERE source != 'cian' OR verified = 0").fetchall()
+    plots_by_name = defaultdict(list)
+    spatial = defaultdict(list)
+    for plot in plots:
+        if plot["object_name"]:
+            plots_by_name[name_key(plot["object_name"])].append(plot)
+        if plot["lat"] is not None:
+            spatial[spatial_cell(plot["lat"], plot["lon"])].append(plot)
     for item in items:
         item["developer"] = developer_name(item.get("developer"))
-        plots = conn.execute("SELECT * FROM plots WHERE source != 'cian' OR verified = 0").fetchall()
         keys = [f"name:{name_key(item['name'])}"]
         if short_address(item):
             keys.append(plot_key(short_address(item)))
@@ -151,7 +166,7 @@ def run(conn, items: list[dict]) -> dict:
         row = conn.execute("SELECT * FROM plots WHERE key = ?", (f"cian-{item['id']}",)).fetchone()
         reason = "тот же ID ЦИАН"
         if row is None:
-            row, reason = find_match(conn, item, plots)
+            row, reason = find_match(conn, item, plots_by_name, spatial)
         if row is not None:
             if row["source"] == "cian" or not row["verified"]:
                 apply_match(conn, row, item, keys)
