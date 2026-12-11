@@ -230,7 +230,10 @@ def main() -> None:
     if not (os.getenv("HTTPS_PROXY") or os.getenv("ALL_PROXY")):
         raise RuntimeError("импорт рынка запрещён без HTTPS_PROXY/ALL_PROXY: прямые запросы отключены")
     headers = {"User-Agent": config.USER_AGENT}
-    with httpx.Client(headers=headers, follow_redirects=True) as client:
+    # Каталоги площадок скачиваем только через прокси из окружения. Геокодер —
+    # отдельным прямым клиентом: это публичный Nominatim, а не сайт площадки.
+    with httpx.Client(headers=headers, follow_redirects=True) as client, \
+            httpx.Client(headers=headers, follow_redirects=True, trust_env=False) as geocoder:
         cian = parse_cian(download(client, "cian"))
         yandex = parse_yandex(download(client, "yandex"))
         avito = parse_avito(download(client, "avito"))
@@ -244,7 +247,7 @@ def main() -> None:
             return
         conn = db.connect()
         for n, item in enumerate(live, 1):     # сданные не добавляются, координаты им не нужны
-            locate(conn, client, item)
+            locate(conn, geocoder, item)
             if n % 200 == 0:
                 log.info("координаты: %s из %s", n, len(live))
         result = run(conn, items)
