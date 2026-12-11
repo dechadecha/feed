@@ -19,8 +19,8 @@ def run(limit=1000):
         if site and site.startswith(("http://", "https://")):
             brand = row["developer"].split(" / ", 1)[0]
             candidates.setdefault(_brand_key(brand), (brand, site))
-    manifest, saved, uncertain = [], 0, []
-    with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+    manifest, saved, uncertain, failed = [], 0, [], []
+    with httpx.Client(timeout=8, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
         for key, (brand, site) in list(candidates.items())[:limit]:
             try:
                 page = client.get(site)
@@ -39,12 +39,14 @@ def run(limit=1000):
                 if source_kind == "favicon" or response.headers.get("content-type", "").lower().startswith("image/x-icon"):
                     uncertain.append({"name": brand, "site": site, "file": filename, "reason": source_kind})
                 saved += 1
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, ValueError) as exc:
+                failed.append({"name": brand, "site": site, "error": type(exc).__name__})
                 continue
     (OUT / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + chr(10), encoding="utf-8")
     review = OUT / "logo_review.json"
     review.write_text(json.dumps({"budget_usd": LLM_BUDGET_USD, "items": uncertain}, ensure_ascii=False, indent=2) + chr(10), encoding="utf-8")
-    return {"candidates": len(candidates), "saved": saved, "uncertain": len(uncertain), "llm_budget_usd": LLM_BUDGET_USD, "review_file": str(review)}
+    (OUT / "logo_failures.json").write_text(json.dumps(failed, ensure_ascii=False, indent=2) + chr(10), encoding="utf-8")
+    return {"candidates": len(candidates), "saved": saved, "uncertain": len(uncertain), "failed": len(failed), "llm_budget_usd": LLM_BUDGET_USD, "review_file": str(review)}
 
 if __name__ == "__main__":
     print(run())
