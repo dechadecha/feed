@@ -476,7 +476,13 @@ function renderSortHeaders() {
 
 function render() {
   const visible = sorted(state.plots.filter(matches));
-  $("counter").textContent = `Показано ${visible.length} из ${state.plots.length}`;
+  // В счётчике карты учитываем только объекты с координатами: именно они
+  // попадают в кластеры. Записи без точки остаются доступны в списке ниже.
+  const mapped = visible.filter((p) => p.lat !== null && p.lon !== null);
+  const withoutCoordinates = visible.length - mapped.length;
+  $("counter").textContent = withoutCoordinates
+    ? `На карте ${mapped.length} из ${visible.length} · без координат ${withoutCoordinates}`
+    : `На карте ${mapped.length} из ${visible.length}`;
   renderSortHeaders();
   renderMarkers(visible);
   renderList(visible);

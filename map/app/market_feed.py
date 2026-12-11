@@ -20,6 +20,7 @@
 """
 import json
 import logging
+import os
 import re
 import sys
 import time
@@ -40,9 +41,10 @@ SOURCES = {
     "yandex": "https://realty.yandex.ru/newbuildings.tsv",
     "avito": "https://autoload.avito.ru/format/New_developments.xml",
 }
-REGIONS = {"Москва": "msk", "Московская область": "mo"}
-# Москва с Новой Москвой и вся область: вне рамки ответ геокодера не принимаем
-BBOX = (54.20, 35.10, 57.00, 40.25)
+REGIONS = {"Москва": "msk", "Московская область": "mo", "Санкт-Петербург": "spb",
+           "Ленинградская область": "spb", "Свердловская область": "ekb"}
+BBOXES = {"moscow": (54.20, 35.10, 57.00, 40.25), "spb": (58.75, 27.70, 61.35, 32.10),
+          "ekb": (56.55, 60.20, 57.15, 61.10)}
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4}
 
 
@@ -62,6 +64,10 @@ def download(client: httpx.Client, name: str) -> bytes:
 
 
 def region_of(text: str) -> str | None:
+    if "Ленинградская обл" in text or "Санкт-Петербург" in text:
+        return "spb"
+    if "Екатеринбург" in text:
+        return "ekb"
     if "Московская обл" in text:
         return "mo"
     if "Москва" in text:
@@ -78,7 +84,7 @@ def parse_yandex(data: bytes) -> dict:
     out: dict[str, dict] = {}
     for line in data.decode("utf-8", "replace").splitlines():
         cols = line.split("\t")
-        if len(cols) < 8 or cols[0] != "Москва и МО":
+        if len(cols) < 8 or cols[0] not in {"Москва и МО", "Санкт-Петербург и ЛО", "Свердловская область"}:
             continue
         region = region_of(cols[5])
         if not region:
@@ -97,6 +103,8 @@ def parse_avito(data: bytes) -> dict:
         if not code:
             continue
         for city in region.iter("City"):
+            if code == "ekb" and (city.get("name") or "").strip() != "Екатеринбург":
+                continue
             for obj in city.iter("Object"):
                 out[key(obj.get("name") or "", code)] = {
                     "name": obj.get("name") or "", "region": code, "id": obj.get("id"), "developer": obj.get("developer"),
@@ -121,10 +129,13 @@ def parse_cian(data: bytes) -> dict:
         if not region or not name:
             continue
         houses = obj.findall("houses/house")
+        address = (houses[0].findtext("address") if houses else None) or obj.findtext("address") or ""
+        if region == "ekb" and "Екатеринбург" not in address:
+            continue
         street, house = split_house(houses[0].findtext("name") if houses else "")
         out[key(name, region)] = {
             "name": name, "region": region, "id": obj.get("id"), "street": street, "house": house,
-            "address": (houses[0].findtext("address") if houses else None) or obj.findtext("address") or "",
+            "address": address,
             "url": f"https://www.cian.ru/cat.php?deal_type=sale&engine_version=2&offer_type=flat&newobject%5B0%5D={obj.get('id')}"}
     return out
 
@@ -180,7 +191,7 @@ def build_items(cian: dict, yandex: dict, avito: dict, selling: set[str] = froze
         items.append({
             "id": c["id"] if c else (f"y{y['id']}" if y else f"a{a['id']}"),
             "name": title, "developer": a["developer"] if a else None,
-            "geo": "moscow",
+            "geo": "moscow" if base["region"] in {"msk", "mo"} else base["region"],
             "status": status, "done": skip, "built": built, "deadline": deadline, "types": ["flats"],
             "street": street, "house": house, "address": base["address"], "full_address": base["address"],
             "district": None, "lat": None, "lon": None, "price": None,
@@ -195,6 +206,7 @@ def locate(conn, client: httpx.Client, item: dict) -> None:
     tries = [item["full_address"]]
     if item["house"]:
         tries.append(item["full_address"].rsplit(",", 1)[0])
+    bbox = BBOXES[item["geo"]]
     for query in tries:
         try:
             results = _query(conn, client, query)
@@ -204,7 +216,7 @@ def locate(conn, client: httpx.Client, item: dict) -> None:
             return
         for result in results:
             lat, lon = float(result["lat"]), float(result["lon"])
-            if BBOX[0] <= lat <= BBOX[2] and BBOX[1] <= lon <= BBOX[3]:
+            if bbox[0] <= lat <= bbox[2] and bbox[1] <= lon <= bbox[3]:
                 item["lat"], item["lon"] = lat, lon
                 addr = result.get("address", {})
                 item["district"] = addr.get("city_district") or addr.get("suburb") or addr.get("city") or addr.get("town")
@@ -215,6 +227,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)   # не писать в журнал каждый запрос
     dry = "--dry" in sys.argv
+    if not (os.getenv("HTTPS_PROXY") or os.getenv("ALL_PROXY")):
+        raise RuntimeError("импорт рынка запрещён без HTTPS_PROXY/ALL_PROXY: прямые запросы отключены")
     headers = {"User-Agent": config.USER_AGENT}
     with httpx.Client(headers=headers, follow_redirects=True) as client:
         cian = parse_cian(download(client, "cian"))
@@ -222,7 +236,7 @@ def main() -> None:
         avito = parse_avito(download(client, "avito"))
         items = build_items(cian, yandex, avito, parser_selling())
         live = [i for i in items if not i["done"]]
-        log.info("ЖК Москвы и области: %s, на карту: %s (строятся %s, недавно сданы %s), с застройщиком: %s",
+        log.info("ЖК выбранных регионов: %s, на карту: %s (строятся %s, недавно сданы %s), с застройщиком: %s",
                  len(items), len(live), sum(1 for i in live if not i["built"]), sum(1 for i in live if i["built"]),
                  sum(1 for i in items if i["developer"]))
         if dry:
