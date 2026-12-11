@@ -12,6 +12,7 @@ const STAGES = {
 const TYPE_LABELS = {
   flats: "Квартиры",
   apartments: "Апартаменты",
+  hotels: "Апарт-отели и гостиницы",
   offices: "Офисы",
   retail: "Торговля",
   venues: "Площадки и конференц-залы",
@@ -20,7 +21,7 @@ const TYPE_LABELS = {
 };
 const TYPE_TREE = [
   { label: "Жилая", children: ["flats", "apartments"] },
-  { label: "Коммерческая", children: ["offices", "retail", "venues", "other_commercial"] },
+  { label: "Коммерческая", children: ["hotels", "offices", "retail", "venues", "other_commercial"] },
   { label: null, children: ["land"] },
 ];
 let GEOS = {

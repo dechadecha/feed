@@ -53,7 +53,7 @@ async def require_password(request: Request, call_next):
         # Один раз очищаем ранее накопленный кэш карты у каждого браузера.
         # Месяц меняет версию автоматически, а MAP_CACHE_EPOCH позволяет сделать
         # внеплановый сброс по команде без изменения логики приложения.
-        cache_version = f"{date.today():%Y-%m}:{os.getenv('MAP_CACHE_EPOCH', '4')}"
+        cache_version = f"{date.today():%Y-%m}:{os.getenv('MAP_CACHE_EPOCH', '5')}"
         if request.url.path in {BASE, f"{BASE}/"} and request.cookies.get("map_cache_version") != cache_version:
             response.headers["Clear-Site-Data"] = '"cache"'
             response.set_cookie("map_cache_version", cache_version, path=f"{BASE}/",

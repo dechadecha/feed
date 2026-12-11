@@ -73,10 +73,13 @@ def test_yandex_poi_state_and_choice():
 
 
 def test_domrf_locality():
-    from app.domrf_projects import locality
+    from app.domrf_projects import locality, project_types
     assert locality("г. Якутск, улица Петровского") == "г. Якутск"
     assert locality("Красноярский край, город Ачинск, улица Ленина") == "город Ачинск"
     assert locality("Республика, с. Майя, квартал Новый") == "с. Майя"
+    assert project_types([{"objCommercNm": "Апарт-отель Парус", "objElemLivingCnt": 0}]) == ["apartments", "hotels"]
+    assert project_types([{"objCommercNm": "Деловой центр", "objElemLivingCnt": 0}]) == ["offices"]
+    assert project_types([{"objCommercNm": "ЖК в Котельниках", "objElemLivingCnt": 10}]) == ["flats"]
 
 
 def test_building_choice():

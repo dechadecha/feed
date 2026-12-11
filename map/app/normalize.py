@@ -3,7 +3,7 @@ import re
 
 # Порядок важен: чем дальше стадия, тем выше ранг.
 STAGES = ["rumor", "land_sale", "concept", "permits", "construction", "sales", "commissioned"]
-TYPES = ["flats", "apartments", "offices", "retail", "venues", "other_commercial", "land"]
+TYPES = ["flats", "apartments", "hotels", "offices", "retail", "venues", "other_commercial", "land"]
 NAME_STATUSES = ["named", "working", "none"]
 GEOS = [f"r{code:02d}" for code in (*range(1, 80), 83, 86, 87, 89, 90, 91, 92, 93, 94, 95)]
 

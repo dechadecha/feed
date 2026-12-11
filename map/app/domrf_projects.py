@@ -21,6 +21,12 @@ CUTOFF = date.today().replace(year=date.today().year - COMPLETED_YEARS, month=1,
 LOCALITY_RE = re.compile(
     r"(?:^|,\s*)(город|г\.?|пгт\.?|рп\.?|поселок|пос\.?|село|с\.?|деревня|д\.?)\s+([^,]+)", re.I
 )
+TYPE_PATTERNS = {
+    "hotels": re.compile(r"апарт[ -]?отел|гостиниц|\bотел(?:ь|я|и|е)\b", re.I),
+    "apartments": re.compile(r"\bапарт(?:амент|[ -]?комплекс|\b)|\bрезиденц", re.I),
+    "offices": re.compile(r"(?:бизнес|деловой)[ -]?центр|офисн|\bбц\b", re.I),
+    "retail": re.compile(r"торгов(?:ый|о-развлекательный) центр|\bтрц\b|\bтц\b|ритейл", re.I),
+}
 
 
 def locality(address: str) -> str | None:
@@ -30,6 +36,18 @@ def locality(address: str) -> str | None:
         return None
     kind, name = match.groups()
     return f"{kind.strip()} {name.strip()}"
+
+
+def project_types(rows: list[dict]) -> list[str]:
+    """Классифицирует нежилые форматы по коммерческому названию комплекса."""
+    text = " ".join(str(row.get(key) or "") for row in rows
+                    for key in ("objCommercNm", "complexShortName"))
+    types = {kind for kind, pattern in TYPE_PATTERNS.items() if pattern.search(text)}
+    if any(int(row.get("objElemLivingCnt") or 0) > 0 for row in rows):
+        types.add("flats")
+    if "hotels" in types and re.search(r"апарт[ -]?отел", text, re.I):
+        types.add("apartments")
+    return sorted(types or {"other_commercial"})
 
 
 def build_items(payload: dict) -> list[dict]:
@@ -68,7 +86,7 @@ def build_items(payload: dict) -> list[dict]:
         brand = (developer_data.get("groupName") or "").strip()
         legal = (developer_data.get("shortName") or "").strip()
         developer = f"{brand} / {legal}" if brand and legal and brand != legal else (brand or legal or None)
-        types = ["flats"] if any(int(row.get("objElemLivingCnt") or 0) > 0 for row in rows) else ["other_commercial"]
+        types = project_types(rows)
         # Единственный город сохраняет прежний ID. Если одинаковый проект встретился
         # в нескольких городах региона, старый ID остаётся у первого, остальные получают новые.
         cities = sorted(base_cities[(code, identity, group)])

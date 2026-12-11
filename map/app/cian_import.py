@@ -127,9 +127,12 @@ def apply_match(conn, row, item: dict, keys: list[str]) -> None:
             "status": "verified", "method": "auto",
             "reason": "объект сопоставлен со справочниками площадок и точным адресом",
         }
-    types = set(json.loads(row["types"])) | set(item["types"])
+    if row["source"] == "domrf" and (item.get("source") or "cian") == "domrf":
+        types = set(item["types"])
+    else:
+        types = set(json.loads(row["types"])) | set(item["types"])
     types -= {"land"}
-    if types & {"flats", "apartments", "offices", "retail", "venues"}:
+    if types & {"flats", "apartments", "hotels", "offices", "retail", "venues"}:
         types -= {"other_commercial"}
     # стадию меняем только по известному сроку: сдан — «сдан», строится — не ниже «продаж».
     # ЖК без срока (done=True как «не добавлять») стадию участка не трогает.
