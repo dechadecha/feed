@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh project POI logos monthly
+
+[Timer]
+OnCalendar=monthly
+Persistent=true
+RandomizedDelaySec=6h
+Unit=competitor-map-poi.service
+
+[Install]
+WantedBy=timers.target

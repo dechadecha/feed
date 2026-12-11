@@ -34,6 +34,7 @@ chown -R competitor-map: /opt/feed-platform/map
 cp /opt/feed-platform/map/deploy/*.service /opt/feed-platform/map/deploy/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now competitor-map-web competitor-map-collector competitor-map-backup.timer competitor-map-market.timer
+systemctl enable --now competitor-map-poi.timer
 # Только если в /etc/feed-platform/map.env заполнен PARSER_SHEET_ID:
 systemctl enable --now competitor-map-parser.timer
 ```
@@ -104,6 +105,7 @@ systemctl start competitor-map-backup
 
 - Новые посты сборщик ищет раз в `COLLECT_EVERY_HOURS` часов, по умолчанию раз в сутки.
 - Локальный снимок базы делает `competitor-map-backup.timer` каждое воскресенье в 04:00 по времени сервера.
+- `competitor-map-poi.timer` раз в месяц обновляет локальные логотипы московских POI через настроенный SOCKS-прокси. Логотипы сохраняются в `app/static/logos/poi`, внешние CDN при показе карты не используются. Cookie Яндекса необязательны; если публичный ответ урезан, путь к локальному Netscape-файлу задаётся в `YANDEX_COOKIE_FILE`, сам файл в Git не добавляется.
   Он нужен для восстановления текущего сервера и не публикуется автоматически.
 
 ## Как разбираются посты

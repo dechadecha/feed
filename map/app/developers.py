@@ -1,5 +1,7 @@
 """Справочник застройщиков: разные написания из постов -> одно имя и логотип."""
+import json
 import re
+from pathlib import Path
 
 # Имя, файл логотипа в static/logos, написания. Логотип есть только там, где компания подтверждена.
 REGISTRY = [
@@ -36,6 +38,22 @@ REGISTRY = [
     ("Sezar Group", "sezar.png", r"sezar"),
 ]
 _COMPILED = [(name, logo, re.compile(pattern, re.I)) for name, logo, pattern in REGISTRY]
+_POI_MANIFEST = Path(__file__).parent / "static" / "logos" / "poi" / "manifest.json"
+
+
+def _brand_key(name: str) -> str:
+    return re.sub(r"[^a-zа-яё0-9]+", "", name.casefold())
+
+
+def _load_poi_registry() -> dict:
+    try:
+        rows = json.loads(_POI_MANIFEST.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    return {alias: row for row in rows for alias in row.get("aliases", [])}
+
+
+_POI_REGISTRY = _load_poi_registry()
 
 # Архитекторы, которых модель иногда принимает за застройщиков.
 _NOT_DEVELOPERS = re.compile(r"asadov|асадов|wowhaus|бюро |^kamen$", re.I)
@@ -48,4 +66,7 @@ def resolve(name: str | None) -> tuple[str | None, str | None]:
     for canonical, logo, pattern in _COMPILED:
         if pattern.search(name.strip()):
             return canonical, f"static/logos/{logo}" if logo else None
+    poi = _POI_REGISTRY.get(_brand_key(name))
+    if poi:
+        return poi["name"], f"static/logos/poi/{poi['file']}"
     return name, None

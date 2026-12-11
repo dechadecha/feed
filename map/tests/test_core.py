@@ -62,6 +62,16 @@ def test_developer_spellings():
         assert logo is None or (Path("app/static/logos") / logo).exists()
 
 
+def test_yandex_poi_state_and_choice():
+    from app.yandex_poi import STATE_MARKER, choose, state_items
+    item = {"title": "ЖК Тест", "coordinates": [37.6, 55.7], "chain": {"name": "Тест"},
+            "businessImages": {"logo": {"urlTemplate": "https://example/%s"}}, "id": "1"}
+    html = STATE_MARKER + json.dumps({"stack": [{"results": {"items": [item]}}]}) + "</script>"
+    assert state_items(html) == [item]
+    project = {"object_name": "ЖК Тест", "brand": "Тест", "lat": 55.7, "lon": 37.6}
+    assert choose([item], project)["id"] == "1"
+
+
 def test_building_choice():
     from app.geocode import house_variants, pick_building, same_ordinal
     assert {"94к4", "94с4"} <= house_variants("94/4")

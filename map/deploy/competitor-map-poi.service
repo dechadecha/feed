@@ -1,0 +1,15 @@
+[Unit]
+Description=Monthly local cache of project POI logos
+After=network-online.target socks-yandex.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=competitor-map
+WorkingDirectory=/opt/feed-platform/map
+EnvironmentFile=/etc/feed-platform/map.env
+ExecStart=/opt/feed-platform/map/venv/bin/python -m app.yandex_poi --limit 250 --delay 3
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=300M
+
