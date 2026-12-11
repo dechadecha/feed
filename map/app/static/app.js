@@ -29,6 +29,7 @@ const GEOS = {
   ekb: { label: "Екатеринбург", center: [60.60, 56.84], zoom: 10 },
   nsk: { label: "Новосибирск и НСО", center: [82.92, 55.03], zoom: 9 },
   kzn: { label: "Казань и Татарстан", center: [49.12, 55.79], zoom: 9 },
+  nn: { label: "Нижний Новгород и область", center: [44.01, 56.33], zoom: 9 },
 };
 const CLUSTER_MAX_ZOOM = 12;
 const NAME_LABELS = { named: "Есть название", working: "Рабочее название", none: "Названия нет" };

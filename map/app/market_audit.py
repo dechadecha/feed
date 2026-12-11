@@ -37,6 +37,8 @@ def geo_of(row: dict) -> str | None:
         return "nsk"
     if code == 16:
         return "kzn"
+    if code == 52:
+        return "nn"
     return None
 
 
@@ -112,7 +114,7 @@ def run(catalog_path: Path, domrf_path: Path, output_path: Path) -> dict:
 
     rows = []
     for item in items:
-        if item.get("geo") not in {"spb", "ekb", "nsk", "kzn"}:
+        if item.get("geo") not in {"spb", "ekb", "nsk", "kzn", "nn"}:
             continue
         match, method, score = choose_match(item, by_geo[item["geo"]])
         sources = [value.strip() for value in (item.get("sources") or "").split(",") if value.strip()]
@@ -130,7 +132,7 @@ def run(catalog_path: Path, domrf_path: Path, output_path: Path) -> dict:
         })
 
     summary = {}
-    for geo in ("spb", "ekb", "nsk", "kzn"):
+    for geo in ("spb", "ekb", "nsk", "kzn", "nn"):
         selected = [row for row in rows if row["geo"] == geo]
         matched = [row for row in selected if row["domrf_match"] in {"exact", "fuzzy"}]
         address_review = [row for row in selected if row["domrf_match"] == "address_review"]

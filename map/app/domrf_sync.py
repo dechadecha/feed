@@ -48,8 +48,10 @@ def collect(cookie_file: Path, output: Path) -> dict:
     from playwright.sync_api import sync_playwright
 
     browser_path = os.getenv("DOMRF_BROWSER_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
-    rows = []
-    totals = {}
+    resume = os.getenv("DOMRF_RESUME") == "1" and output.exists()
+    saved = json.loads(output.read_text(encoding="utf-8")) if resume else {}
+    rows = saved.get("rows", [])
+    totals = saved.get("regions", {})
     with sync_playwright() as playwright:
         interactive = os.getenv("DOMRF_INTERACTIVE") == "1"
         context = playwright.chromium.launch_persistent_context(
@@ -70,6 +72,9 @@ def collect(cookie_file: Path, output: Path) -> dict:
                 raise RuntimeError("браузер не прошёл WAF: обнови cookies из открытого сайта")
             regions = tuple(int(value) for value in os.getenv("DOMRF_REGIONS", "77,50").split(",") if value.strip())
             for region in regions:
+                if str(region) in totals:
+                    print(f"регион {region}: уже сохранён ({totals[str(region)]})", flush=True)
+                    continue
                 offset = 0
                 expected = None
                 while expected is None or offset < expected:
@@ -95,6 +100,14 @@ def collect(cookie_file: Path, output: Path) -> dict:
                         raise RuntimeError(f"пустая страница региона {region} на offset={offset}")
                     time.sleep(1.5)
                 totals[str(region)] = expected
+                # После каждого региона сохраняем контрольную точку: длинный
+                # всероссийский прогон можно безопасно продолжить после WAF/сети.
+                checkpoint = {"asof": datetime.now(timezone.utc).date().isoformat(), "regions": totals,
+                              "count": len(rows), "rows": rows}
+                temp = output.with_suffix(output.suffix + ".tmp")
+                output.parent.mkdir(parents=True, exist_ok=True)
+                temp.write_text(json.dumps(checkpoint, ensure_ascii=False), encoding="utf-8")
+                temp.replace(output)
         finally:
             context.close()
     if len(rows) != sum(totals.values()):
