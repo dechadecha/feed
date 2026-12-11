@@ -45,6 +45,7 @@ REGISTRY = [
 ]
 _COMPILED = [(name, logo, re.compile(pattern, re.I)) for name, logo, pattern in REGISTRY]
 _POI_MANIFEST = Path(__file__).parent / "static" / "logos" / "poi" / "manifest.json"
+_SITE_MANIFEST = Path(__file__).parent / "static" / "logos" / "developers" / "manifest.json"
 
 
 def _brand_key(name: str) -> str:
@@ -61,6 +62,17 @@ def _load_poi_registry() -> dict:
 
 _POI_REGISTRY = _load_poi_registry()
 
+
+def _load_site_registry() -> dict:
+    try:
+        rows = json.loads(_SITE_MANIFEST.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    return {alias: row for row in rows for alias in row.get("aliases", [])}
+
+
+_SITE_REGISTRY = _load_site_registry()
+
 # Архитекторы, которых модель иногда принимает за застройщиков.
 _NOT_DEVELOPERS = re.compile(r"asadov|асадов|wowhaus|бюро |^kamen$", re.I)
 
@@ -75,4 +87,7 @@ def resolve(name: str | None) -> tuple[str | None, str | None]:
     poi = _POI_REGISTRY.get(_brand_key(name))
     if poi:
         return poi["name"], f"static/logos/poi/{poi['file']}"
+    site = _SITE_REGISTRY.get(_brand_key(name))
+    if site:
+        return site["name"], f"static/logos/developers/{site['file']}"
     return name, None
