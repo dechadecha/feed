@@ -43,8 +43,13 @@ async def require_password(request: Request, call_next):
         response = await call_next(request)
         # Карта и её API обновляются независимо от портала. Запрещаем браузеру держать
         # старую HTML/JS-версию, иначе после импорта регионов вкладка показывает прежнюю базу.
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"] = "no-cache"
+        if request.url.path.startswith(f"{BASE}/static/"):
+            response.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+        elif request.url.path.startswith(f"{BASE}/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        else:
+            response.headers["Cache-Control"] = "no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
         # Один раз очищаем ранее накопленный кэш карты у каждого браузера.
         # Месяц меняет версию автоматически, а MAP_CACHE_EPOCH позволяет сделать
         # внеплановый сброс по команде без изменения логики приложения.
