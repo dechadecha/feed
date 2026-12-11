@@ -108,9 +108,9 @@ def apply_match(conn, row, item: dict, keys: list[str]) -> None:
     conn.execute(
         """UPDATE plots SET object_name = coalesce(object_name, ?), name_status = 'named',
                developer = coalesce(developer, ?), fields = ?, types = ?, stage = ?,
-               verified = CASE WHEN ? THEN 1 ELSE verified END WHERE id = ?""",
+               geo = coalesce(?, geo), verified = CASE WHEN ? THEN 1 ELSE verified END WHERE id = ?""",
         (item["name"], item.get("developer"), json.dumps(fields, ensure_ascii=False),
-         json.dumps(sorted(types)), stage, exact, row["id"]),
+         json.dumps(sorted(types)), stage, item.get("geo"), exact, row["id"]),
     )
     if item.get("lat") is not None and row["precision"] != "manual":
         conn.execute("UPDATE plots SET lat = ?, lon = ?, precision = 'cian' WHERE id = ?",
@@ -128,11 +128,11 @@ def insert_object(conn, item: dict, keys: list[str]) -> None:
         if item.get(name):
             fields[name] = item[name]
     plot_id = conn.execute(
-        """INSERT INTO plots (key, zu_name, object_name, name_status, developer, address, district, lat, lon,
+        """INSERT INTO plots (key, zu_name, object_name, name_status, developer, geo, address, district, lat, lon,
                               precision, types, stage, fields, summary, source, verified, first_seen, last_seen)
-           VALUES (?, ?, ?, 'named', ?, ?, ?, ?, ?, 'cian', ?, ?, ?, ?, 'cian', 1, ?, ?)""",
+           VALUES (?, ?, ?, 'named', ?, ?, ?, ?, ?, ?, 'cian', ?, ?, ?, ?, 'cian', 1, ?, ?)""",
         (f"cian-{item['id']}", short_address(item) or item["name"], item["name"], item.get("developer"),
-         item.get("address"), item.get("district"), item["lat"], item["lon"], json.dumps(item["types"]),
+         item.get("geo") or "moscow", item.get("address"), item.get("district"), item["lat"], item["lon"], json.dumps(item["types"]),
          "commissioned" if item.get("built") else "sales", json.dumps(fields, ensure_ascii=False), item["status"], today, today),
     ).lastrowid
     for key in keys:

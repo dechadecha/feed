@@ -180,6 +180,7 @@ def build_items(cian: dict, yandex: dict, avito: dict, selling: set[str] = froze
         items.append({
             "id": c["id"] if c else (f"y{y['id']}" if y else f"a{a['id']}"),
             "name": title, "developer": a["developer"] if a else None,
+            "geo": "moscow",
             "status": status, "done": skip, "built": built, "deadline": deadline, "types": ["flats"],
             "street": street, "house": house, "address": base["address"], "full_address": base["address"],
             "district": None, "lat": None, "lon": None, "price": None,

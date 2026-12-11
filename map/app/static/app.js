@@ -23,6 +23,11 @@ const TYPE_TREE = [
   { label: "Коммерческая", children: ["offices", "retail", "venues", "other_commercial"] },
   { label: null, children: ["land"] },
 ];
+const GEOS = {
+  moscow: { label: "Москва и МО", center: [37.62, 55.75], zoom: 9 },
+  spb: { label: "Санкт-Петербург и ЛО", center: [30.31, 59.94], zoom: 9 },
+  ekb: { label: "Екатеринбург", center: [60.60, 56.84], zoom: 10 },
+};
 const CLUSTER_MAX_ZOOM = 12;
 const NAME_LABELS = { named: "Есть название", working: "Рабочее название", none: "Названия нет" };
 const FIELD_LABELS = {
@@ -40,6 +45,7 @@ const state = {
   types: new Set(Object.keys(TYPE_LABELS)),
   stages: new Set(Object.keys(STAGES)),
   developers: new Set(),
+  geo: null,
   objects: new Set(),
   sort: { key: "last_seen", direction: -1 },
   query: "",
@@ -97,6 +103,7 @@ const NO_DEVELOPER = "Застройщик неизвестен";
 const developerOf = (p) => p.brand || p.developer || NO_DEVELOPER;
 
 function matches(p) {
+  if (state.geo && (p.geo || "moscow") !== state.geo) return false;
   if (state.developers.size && !state.developers.has(developerOf(p))) return false;
   if (state.objects.size && !state.objects.has(p.id)) return false;
   if (!p.types.some((t) => state.types.has(t))) return false;
@@ -242,8 +249,52 @@ function fitToVisible() {
   map.fitBounds(bounds, { padding: 70, maxZoom: 14, duration: 500 });
 }
 
+// Одна карта на всю страну. География только фильтрует точки и переносит
+// камеру к выбранному городу; после этого карту можно двигать как обычно.
+function buildGeoFilter(root) {
+  const button = el("button", { type: "button", textContent: "География" });
+  const menu = el("div", { className: "menu", hidden: true });
+  const options = [["", "Вся карта"], ...Object.entries(GEOS).map(([value, geo]) => [value, geo.label])];
+  const inputs = new Map();
+  const refresh = () => {
+    button.textContent = state.geo ? GEOS[state.geo].label : "География";
+    button.classList.toggle("active", Boolean(state.geo));
+    inputs.forEach((input, value) => { input.checked = value === (state.geo || ""); });
+  };
+  options.forEach(([value, label]) => {
+    const input = el("input", { type: "radio", name: "geo-filter", value });
+    input.addEventListener("change", () => {
+      state.geo = value || null;
+      refresh();
+      render();
+      if (state.geo) {
+        const geo = GEOS[state.geo];
+        map.easeTo({ center: geo.center, zoom: geo.zoom, duration: 700 });
+      }
+      menu.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+    });
+    inputs.set(value, input);
+    menu.append(el("label", {}, input, label));
+  });
+  button.setAttribute("aria-expanded", "false");
+  button.addEventListener("click", () => {
+    menu.hidden = !menu.hidden;
+    button.setAttribute("aria-expanded", String(!menu.hidden));
+  });
+  document.addEventListener("click", (event) => {
+    if (!root.contains(event.target)) {
+      menu.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+    }
+  });
+  root.append(button, menu);
+  refresh();
+}
+
 function buildFilters() {
   const refreshObjects = { run: () => {} };
+  buildGeoFilter($("geo-filter"));
   buildPicker($("developers-filter"), "Застройщик", "Найти застройщика", developerOptions, state.developers, () => {
     // Объекты других застройщиков из выбора убираем, иначе список окажется пустым.
     state.plots.forEach((p) => {
@@ -436,7 +487,7 @@ function fact(list, label, value) {
 }
 
 function yandexUrl(p) {
-  const text = encodeURIComponent(`Москва, ${p.address || p.zu_name}`);
+  const text = encodeURIComponent(`${GEOS[p.geo || "moscow"].label}, ${p.address || p.zu_name}`);
   return p.lat !== null
     ? `https://yandex.ru/maps/?pt=${p.lon},${p.lat}&z=17&l=map`
     : `https://yandex.ru/maps/?text=${text}`;
@@ -449,6 +500,7 @@ function renderCard(p) {
   const facts = el("dl", { className: "facts" });
   if (p.source !== "cian") fact(facts, "Участок", `ЗУ «${p.zu_name}»`);
   fact(facts, "Название", p.object_name || NAME_LABELS.none);
+  fact(facts, "География", GEOS[p.geo || "moscow"].label);
   fact(facts, "Застройщик", p.developer);
   fact(facts, "Адрес", p.address);
   fact(facts, "Район", p.district);
@@ -548,6 +600,8 @@ function renderForm(p) {
     field("Название участка", "zu_name", p.zu_name),
     field("Название объекта", "object_name", p.object_name),
     select_("Статус названия", "name_status", NAME_LABELS, p.name_status),
+    select_("География", "geo", Object.fromEntries(
+      Object.entries(GEOS).map(([value, geo]) => [value, geo.label])), p.geo || "moscow"),
     field("Застройщик", "developer", p.developer),
     field("Адрес", "address", p.address),
     field("Район", "district", p.district),
@@ -576,7 +630,7 @@ function renderForm(p) {
       if (value) fields[key] = value;
     });
     const patch = { fields, types: data.getAll("types"), verified: true };
-    ["zu_name", "name_status", "stage"].forEach((key) => { patch[key] = data.get(key); });
+    ["zu_name", "name_status", "geo", "stage"].forEach((key) => { patch[key] = data.get(key); });
     ["object_name", "developer", "address", "district", "notes"].forEach((key) => {
       patch[key] = data.get(key).trim() || null;
     });

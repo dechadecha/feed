@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS plots (
     object_name TEXT,
     name_status TEXT NOT NULL DEFAULT 'none',
     developer TEXT,
+    geo TEXT NOT NULL DEFAULT 'moscow',
     address TEXT,
     district TEXT,
     lat REAL,
@@ -90,6 +91,9 @@ def connect() -> sqlite3.Connection:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(plots)")}
     if "source" not in columns:
         conn.execute("ALTER TABLE plots ADD COLUMN source TEXT NOT NULL DEFAULT 'rules'")
+    if "geo" not in columns:
+        # До появления географии карта содержала только Москву и область.
+        conn.execute("ALTER TABLE plots ADD COLUMN geo TEXT NOT NULL DEFAULT 'moscow'")
     return conn
 
 

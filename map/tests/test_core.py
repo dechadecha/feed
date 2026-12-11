@@ -100,6 +100,22 @@ def test_password_required(tmp_path, monkeypatch):
     assert client.get("/map/api/plots", headers=good).json() == []
 
 
+def test_existing_database_gets_moscow_geo(tmp_path, monkeypatch):
+    import sqlite3
+    from app import config, db
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "old.db")
+    monkeypatch.setattr(config, "SEED_PATH", tmp_path / "none.gz")
+    old = sqlite3.connect(config.DB_PATH)
+    old.execute("CREATE TABLE plots (id INTEGER PRIMARY KEY, key TEXT, zu_name TEXT, source TEXT)")
+    old.execute("INSERT INTO plots (key, zu_name, source) VALUES ('x', 'Объект', 'rules')")
+    old.commit()
+    old.close()
+    conn = db.connect()
+    assert conn.execute("SELECT geo FROM plots").fetchone()["geo"] == "moscow"
+    conn.close()
+
+
 def test_snapshot_restores_on_empty_server(tmp_path, monkeypatch):
     from app import backup, config, db
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "old")

@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import config, db
-from .normalize import NAME_STATUSES, STAGES, TYPES
+from .normalize import GEOS, NAME_STATUSES, STAGES, TYPES
 
 if not config.APP_PASSWORD:
     raise SystemExit("Задай APP_PASSWORD в .env: без пароля сервис не запускается")
@@ -46,6 +46,7 @@ class PlotPatch(BaseModel):
     object_name: str | None = None
     name_status: str | None = None
     developer: str | None = None
+    geo: str | None = None
     address: str | None = None
     district: str | None = None
     lat: float | None = None
@@ -118,6 +119,8 @@ def patch_plot(plot_id: int, patch: PlotPatch):
         raise HTTPException(422, "Неизвестная стадия")
     if "name_status" in values and values["name_status"] not in NAME_STATUSES:
         raise HTTPException(422, "Неизвестный статус названия")
+    if "geo" in values and values["geo"] not in GEOS:
+        raise HTTPException(422, "Неизвестная география")
     if not set(values.get("types") or []) <= set(TYPES):
         raise HTTPException(422, "Неизвестный тип")
     if "lat" in values:
