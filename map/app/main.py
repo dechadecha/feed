@@ -18,6 +18,7 @@ if not config.APP_PASSWORD:
 
 STATIC = config.ROOT / "app" / "static"
 BASE = config.BASE_PATH
+CACHE_VERSION = "12"
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 router = APIRouter(prefix=BASE)
 
@@ -43,6 +44,11 @@ async def require_password(request: Request, call_next):
         # старую HTML/JS-версию, иначе после импорта регионов вкладка показывает прежнюю базу.
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
+        # Один раз очищаем ранее накопленный кэш карты у каждого браузера.
+        if request.url.path in {BASE, f"{BASE}/"} and request.cookies.get("map_cache_version") != CACHE_VERSION:
+            response.headers["Clear-Site-Data"] = '"cache"'
+            response.set_cookie("map_cache_version", CACHE_VERSION, path=f"{BASE}/",
+                                secure=True, httponly=True, samesite="lax", max_age=31_536_000)
         return response
     return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="map", charset="UTF-8"'})
 
