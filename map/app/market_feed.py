@@ -42,9 +42,10 @@ SOURCES = {
     "avito": "https://autoload.avito.ru/format/New_developments.xml",
 }
 REGIONS = {"Москва": "msk", "Московская область": "mo", "Санкт-Петербург": "spb",
-           "Ленинградская область": "spb", "Свердловская область": "ekb"}
+           "Ленинградская область": "spb", "Свердловская область": "ekb",
+           "Новосибирская область": "nsk"}
 BBOXES = {"moscow": (54.20, 35.10, 57.00, 40.25), "spb": (58.75, 27.70, 61.35, 32.10),
-          "ekb": (56.55, 60.20, 57.15, 61.10)}
+          "ekb": (56.55, 60.20, 57.15, 61.10), "nsk": (53.55, 75.00, 56.90, 85.00)}
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4}
 
 
@@ -68,6 +69,8 @@ def region_of(text: str) -> str | None:
         return "spb"
     if "Екатеринбург" in text:
         return "ekb"
+    if "Новосибирская обл" in text or "Новосибирск" in text:
+        return "nsk"
     if "Московская обл" in text:
         return "mo"
     if "Москва" in text:
@@ -84,7 +87,8 @@ def parse_yandex(data: bytes) -> dict:
     out: dict[str, dict] = {}
     for line in data.decode("utf-8", "replace").splitlines():
         cols = line.split("\t")
-        if len(cols) < 8 or cols[0] not in {"Москва и МО", "Санкт-Петербург и ЛО", "Свердловская область"}:
+        if len(cols) < 8 or cols[0] not in {"Москва и МО", "Санкт-Петербург и ЛО", "Свердловская область",
+                                            "Новосибирская область"}:
             continue
         region = region_of(cols[5])
         if not region:
@@ -264,12 +268,12 @@ def main() -> None:
         yandex = parse_yandex(download(client, "yandex"))
         avito = parse_avito(download(client, "avito"))
         items = build_items(cian, yandex, avito, parser_selling())
-        restored = apply_domrf_audit(items)
         # Полный результат до фильтрации нужен для аудита одиночных источников,
         # сроков сдачи и последующего сопоставления со списочным API ДОМ.РФ.
         audit_path = config.DATA_DIR / "market_catalog_audit.json"
         audit_path.write_text(json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(),
                                           "items": items}, ensure_ascii=False), encoding="utf-8")
+        restored = apply_domrf_audit(items)
         live = [i for i in items if not i["done"]]
         log.info("ДОМ.РФ вернул на карту подтверждённых проектов: %s", restored)
         log.info("ЖК выбранных регионов: %s, на карту: %s (строятся %s, недавно сданы %s), с застройщиком: %s",

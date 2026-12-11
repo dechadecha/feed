@@ -27,6 +27,7 @@ const GEOS = {
   moscow: { label: "Москва и МО", center: [37.62, 55.75], zoom: 9 },
   spb: { label: "Санкт-Петербург и ЛО", center: [30.31, 59.94], zoom: 9 },
   ekb: { label: "Екатеринбург", center: [60.60, 56.84], zoom: 10 },
+  nsk: { label: "Новосибирск и НСО", center: [82.92, 55.03], zoom: 9 },
 };
 const CLUSTER_MAX_ZOOM = 12;
 const NAME_LABELS = { named: "Есть название", working: "Рабочее название", none: "Названия нет" };
