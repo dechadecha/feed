@@ -91,7 +91,7 @@ bash map/deploy/install_seed.sh
 
 Актуальный полный пакет от 11 декабря 2026 года со всеми 89 регионами:
 [map-seed-2026-12-11-all-russia](https://github.com/dechadecha/feed/releases/tag/map-seed-2026-12-11-all-russia).
-SHA-256 архива: `0e5a3f831c1140053c15d90c29458621816a4deba403ba556fa97baf98b7a29d`.
+SHA-256 архива: `63c22b4f60f4ebd877d4b8b23012a3af06f4373ee7a8772082c933c0b8b6ea9a`.
 
 После установки выставь владельца каталога под пользователя systemd-службы карты. Для подготовки нового
 пакета используется `map/deploy/build_seed.py`; он очищает заметки и прерывает сборку при признаках секретов или IP.
