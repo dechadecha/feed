@@ -145,6 +145,7 @@ RECENT_YEARS = 2
 
 
 PARSER_FILE = config.DATA_DIR / "parser_library.json"
+DOMRF_AUDIT_FILE = config.DATA_DIR / "market_domrf_audit.json"
 
 
 def parser_selling() -> set[str]:
@@ -201,6 +202,32 @@ def build_items(cian: dict, yandex: dict, avito: dict, selling: set[str] = froze
     return items
 
 
+def apply_domrf_audit(items: list[dict]) -> int:
+    """Возвращает на карту только проекты, чью стройку подтвердил ДОМ.РФ."""
+    if not DOMRF_AUDIT_FILE.exists():
+        return 0
+    rows = json.loads(DOMRF_AUDIT_FILE.read_text(encoding="utf-8")).get("rows", [])
+    confirmed = {(row["geo"], row["catalog_name"]): row for row in rows
+                 if row.get("domrf_match") in {"exact", "fuzzy"} and row.get("domrf_active") is True}
+    restored = 0
+    for item in items:
+        row = confirmed.get((item["geo"], item["name"]))
+        if not row:
+            continue
+        if item["done"]:
+            restored += 1
+        item["done"] = False
+        item["built"] = False
+        item["deadline"] = row.get("domrf_deadline") or item.get("deadline")
+        item["status"] = (f"строится, ДОМ.РФ, сдача {item['deadline']}" if item["deadline"]
+                          else "строится, подтверждено ДОМ.РФ")
+        item["lat"] = row.get("domrf_lat") or item.get("lat")
+        item["lon"] = row.get("domrf_lon") or item.get("lon")
+        if "ДОМ.РФ" not in item["sources"]:
+            item["sources"] += ", ДОМ.РФ"
+    return restored
+
+
 def locate(conn, client: httpx.Client, item: dict) -> None:
     """Сначала адрес с домом, потом без дома. Принимаем только ответы внутри Москвы и области."""
     tries = [item["full_address"]]
@@ -237,7 +264,14 @@ def main() -> None:
         yandex = parse_yandex(download(client, "yandex"))
         avito = parse_avito(download(client, "avito"))
         items = build_items(cian, yandex, avito, parser_selling())
+        restored = apply_domrf_audit(items)
+        # Полный результат до фильтрации нужен для аудита одиночных источников,
+        # сроков сдачи и последующего сопоставления со списочным API ДОМ.РФ.
+        audit_path = config.DATA_DIR / "market_catalog_audit.json"
+        audit_path.write_text(json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(),
+                                          "items": items}, ensure_ascii=False), encoding="utf-8")
         live = [i for i in items if not i["done"]]
+        log.info("ДОМ.РФ вернул на карту подтверждённых проектов: %s", restored)
         log.info("ЖК выбранных регионов: %s, на карту: %s (строятся %s, недавно сданы %s), с застройщиком: %s",
                  len(items), len(live), sum(1 for i in live if not i["built"]), sum(1 for i in live if i["built"]),
                  sum(1 for i in items if i["developer"]))

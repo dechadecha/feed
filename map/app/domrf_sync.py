@@ -51,17 +51,25 @@ def collect(cookie_file: Path, output: Path) -> dict:
     rows = []
     totals = {}
     with sync_playwright() as playwright:
+        interactive = os.getenv("DOMRF_INTERACTIVE") == "1"
         context = playwright.chromium.launch_persistent_context(
             "", executable_path=browser_path, headless=False, locale="ru-RU",
-            args=["--disable-blink-features=AutomationControlled", "--window-position=-2000,0"],
+            args=["--disable-blink-features=AutomationControlled",
+                  "--window-position=80,80" if interactive else "--window-position=-2000,0"],
         )
         try:
             context.add_cookies(read_netscape_cookies(cookie_file))
             page = context.pages[0]
             response = page.goto(CATALOG, wait_until="domcontentloaded", timeout=60_000)
+            if interactive:
+                # Пользователь может один раз пройти WAF в открывшемся Chrome.
+                deadline = time.time() + 120
+                while time.time() < deadline and "новострой" not in page.title().lower():
+                    page.wait_for_timeout(2_000)
             if not response or response.status != 200 or "новострой" not in page.title().lower():
                 raise RuntimeError("браузер не прошёл WAF: обнови cookies из открытого сайта")
-            for region in REGIONS:
+            regions = tuple(int(value) for value in os.getenv("DOMRF_REGIONS", "77,50").split(",") if value.strip())
+            for region in regions:
                 offset = 0
                 expected = None
                 while expected is None or offset < expected:
