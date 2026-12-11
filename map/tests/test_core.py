@@ -72,6 +72,13 @@ def test_yandex_poi_state_and_choice():
     assert choose([item], project)["id"] == "1"
 
 
+def test_domrf_locality():
+    from app.domrf_projects import locality
+    assert locality("г. Якутск, улица Петровского") == "г. Якутск"
+    assert locality("Красноярский край, город Ачинск, улица Ленина") == "город Ачинск"
+    assert locality("Республика, с. Майя, квартал Новый") == "с. Майя"
+
+
 def test_building_choice():
     from app.geocode import house_variants, pick_building, same_ordinal
     assert {"94к4", "94с4"} <= house_variants("94/4")

@@ -53,18 +53,39 @@ def spatial_cell(lat: float, lon: float) -> tuple[int, int]:
 def find_match(conn, item: dict, plots_by_name: dict, spatial: dict) -> tuple:
     """Возвращает участок и причину. Близость без того же застройщика совпадением не считаем."""
     item_geo = item.get("geo") or "moscow"
+    item_city = name_key(item.get("city") or "")
     keys = [("адрес", plot_key(short_address(item)))] if short_address(item) else []
     keys.append(("название", f"name:{name_key(item['name'])}"))
     for reason, key in keys:
-        row = conn.execute(
-            "SELECT p.* FROM plots p JOIN aliases a ON a.plot_id = p.id WHERE a.key = ? AND p.geo = ?",
-            (key, item_geo),
-        ).fetchone()
+        if item_city:
+            row = conn.execute(
+                """SELECT p.* FROM plots p JOIN aliases a ON a.plot_id = p.id
+                   WHERE a.key = ? AND p.geo = ? AND json_extract(p.fields, '$.city_key') = ?""",
+                (key, item_geo, item_city),
+            ).fetchone()
+            if row is None:
+                legacy = conn.execute(
+                    """SELECT p.* FROM plots p JOIN aliases a ON a.plot_id = p.id
+                       WHERE a.key = ? AND p.geo = ? AND json_extract(p.fields, '$.city') IS NULL""",
+                    (key, item_geo),
+                ).fetchone()
+                if (legacy and item.get("lat") is not None and legacy["lat"] is not None
+                        and distance(item["lat"], item["lon"], legacy["lat"], legacy["lon"]) <= 2_000):
+                    row = legacy
+        else:
+            row = conn.execute(
+                "SELECT p.* FROM plots p JOIN aliases a ON a.plot_id = p.id WHERE a.key = ? AND p.geo = ?",
+                (key, item_geo),
+            ).fetchone()
         if row:
             return row, reason
     target = name_key(item["name"])
-    if plots_by_name.get((item_geo, target)):
-        return plots_by_name[(item_geo, target)][0], "название"
+    if plots_by_name.get((item_geo, item_city, target)):
+        return plots_by_name[(item_geo, item_city, target)][0], "название"
+    for legacy in plots_by_name.get((item_geo, "", target), []):
+        if (item.get("lat") is not None and legacy["lat"] is not None
+                and distance(item["lat"], item["lon"], legacy["lat"], legacy["lon"]) <= 2_000):
+            return legacy, "название и близкие координаты"
     if item.get("lat") is None:
         return None, None
     developer = resolve(item.get("developer"))[0]
@@ -97,6 +118,9 @@ def apply_match(conn, row, item: dict, keys: list[str]) -> None:
         fields["deadline"] = item["deadline"]
     if item.get("price"):
         fields["price"] = item["price"]
+    if item.get("city"):
+        fields["city"] = item["city"]
+        fields["city_key"] = name_key(item["city"])
     exact = bool(short_address(item) or item.get("lat") is not None)
     if exact:
         fields["verification"] = {
@@ -135,6 +159,9 @@ def apply_match(conn, row, item: dict, keys: list[str]) -> None:
 def insert_object(conn, item: dict, keys: list[str]) -> None:
     today = datetime.now(timezone.utc).isoformat(timespec="seconds")
     fields = {"market": market(item)}
+    if item.get("city"):
+        fields["city"] = item["city"]
+        fields["city_key"] = name_key(item["city"])
     if item.get("url") and "cian.ru" in item["url"]:
         fields["cian_url"] = item["url"]
     for name in ("deadline", "price"):
@@ -160,8 +187,10 @@ def run(conn, items: list[dict]) -> dict:
     plots_by_name = defaultdict(list)
     spatial = defaultdict(list)
     for plot in plots:
+        plot_fields = json.loads(plot["fields"])
+        plot_city = plot_fields.get("city_key") or name_key(plot_fields.get("city") or "")
         if plot["object_name"]:
-            plots_by_name[(plot["geo"], name_key(plot["object_name"]))].append(plot)
+            plots_by_name[(plot["geo"], plot_city, name_key(plot["object_name"]))].append(plot)
         if plot["lat"] is not None:
             cell = spatial_cell(plot["lat"], plot["lon"])
             spatial[(plot["geo"], cell[0], cell[1])].append(plot)

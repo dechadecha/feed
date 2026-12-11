@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import re
 import sys
 from collections import defaultdict
 from datetime import date
@@ -13,6 +14,18 @@ from .normalize import developer_key, name_key
 from .regions import REGION_NAMES, geo_code
 
 CUTOFF = date.today().replace(year=date.today().year - 2, month=1, day=1).isoformat()
+LOCALITY_RE = re.compile(
+    r"(?:^|,\s*)(город|г\.?|пгт\.?|рп\.?|поселок|пос\.?|село|с\.?|деревня|д\.?)\s+([^,]+)", re.I
+)
+
+
+def locality(address: str) -> str | None:
+    """Возвращает населённый пункт из адреса ДОМ.РФ без улицы и номера дома."""
+    match = LOCALITY_RE.search(address or "")
+    if not match:
+        return None
+    kind, name = match.groups()
+    return f"{kind.strip()} {name.strip()}"
 
 
 def build_items(payload: dict) -> list[dict]:
@@ -24,15 +37,19 @@ def build_items(payload: dict) -> list[dict]:
         developer = row.get("developer") or {}
         name = (row.get("objCommercNm") or "").strip()
         address = (row.get("shortAddr") or row.get("objAddr") or "").strip()
+        city = locality(address)
         identity = name_key(name) or name_key(address)
         if not identity:
             continue
         # Корпуса одного проекта могут быть оформлены на разные СЗ. Группа компаний
         # стабильнее юридического лица и не создаёт дубли одного ЖК.
         group = developer.get("companyGroupId") or developer_key(developer.get("groupName"))
-        groups[(code, identity, group or developer_key(developer.get("shortName")))].append(row)
+        groups[(code, city or "", identity, group or developer_key(developer.get("shortName")))].append(row)
     items = []
-    for (code, identity, _), rows in groups.items():
+    base_cities = defaultdict(set)
+    for code, city, identity, group in groups:
+        base_cities[(code, identity, group)].add(city)
+    for (code, city, identity, group), rows in groups.items():
         active = any(row.get("siteStatus") == "Строящиеся" for row in rows)
         deadlines = [row["objReady100PercDt"] for row in rows if row.get("objReady100PercDt")]
         deadline = max(deadlines) if deadlines else None
@@ -48,7 +65,13 @@ def build_items(payload: dict) -> list[dict]:
         legal = (developer_data.get("shortName") or "").strip()
         developer = f"{brand} / {legal}" if brand and legal and brand != legal else (brand or legal or None)
         types = ["flats"] if any(int(row.get("objElemLivingCnt") or 0) > 0 for row in rows) else ["other_commercial"]
-        stable = hashlib.sha1(f"{code}:{identity}:{developer_key(developer)}".encode()).hexdigest()[:16]
+        # Единственный город сохраняет прежний ID. Если одинаковый проект встретился
+        # в нескольких городах региона, старый ID остаётся у первого, остальные получают новые.
+        cities = sorted(base_cities[(code, identity, group)])
+        stable_source = f"{code}:{identity}:{developer_key(developer)}"
+        if len(cities) > 1 and city != cities[0]:
+            stable_source = f"{code}:{city}:{identity}:{developer_key(developer)}"
+        stable = hashlib.sha1(stable_source.encode()).hexdigest()[:16]
         items.append({"id": stable, "source": "domrf", "name": name, "developer": developer,
                       "geo": geo_code(code), "address": min(addresses, key=len) if addresses else name,
                       "full_address": min(addresses, key=len) if addresses else name,
@@ -56,7 +79,7 @@ def build_items(payload: dict) -> list[dict]:
                       "lat": sum(p[0] for p in points) / len(points) if points else None,
                       "lon": sum(p[1] for p in points) / len(points) if points else None,
                       "precision": "domrf", "types": types, "built": not active, "done": False,
-                      "deadline": deadline, "price": None, "url": None, "sources": "ДОМ.РФ",
+                      "deadline": deadline, "price": None, "url": None, "sources": "ДОМ.РФ", "city": city or None,
                       "status": (f"строится, сдача {deadline}" if active else f"сдан {deadline}"),
                       "buildings": len(rows)})
     return items
@@ -85,6 +108,17 @@ def main() -> None:
         return
     conn = db.connect()
     migrate_legacy_geos(conn)
+    if "--replace-domrf" in sys.argv:
+        # Используется при изменении ключа группировки. Сначала убираем только записи,
+        # созданные прошлым импортом ДОМ.РФ; участки канала и ручные объекты не затрагиваем.
+        ids = [row[0] for row in conn.execute("SELECT id FROM plots WHERE source='domrf'")]
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            conn.execute(f"DELETE FROM aliases WHERE plot_id IN ({marks})", ids)
+            conn.execute(f"DELETE FROM events WHERE plot_id IN ({marks})", ids)
+            conn.execute(f"DELETE FROM plots WHERE id IN ({marks})", ids)
+            conn.commit()
+        print(json.dumps({"removed_domrf": len(ids)}))
     # Массовый импорт по всей России не должен засорять журнал строкой на каждое совпадение.
     logging.getLogger("cian_import").setLevel(logging.WARNING)
     result = run(conn, items)

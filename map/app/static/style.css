@@ -125,6 +125,7 @@ input[type=checkbox]:hover { border-color: var(--accent); }
 }
 .menu label { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
 .menu label:hover { background: var(--bg); }
+.menu-section { padding: 12px 6px 5px; color: var(--muted); font-size: 11px; text-transform: uppercase; }
 .menu label.group { font-weight: 600; }
 .menu label.child { padding-left: 26px; }
 .menu .dot { width: 11px; height: 11px; border-radius: 50%; flex: none; }

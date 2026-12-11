@@ -49,6 +49,7 @@ const state = {
   stages: new Set(Object.keys(STAGES)),
   developers: new Set(),
   geo: null,
+  city: null,
   plotsTotal: 0,
   loadedGeos: new Set(),
   objects: new Set(),
@@ -109,6 +110,7 @@ const developerOf = (p) => p.brand || p.developer || NO_DEVELOPER;
 
 function matches(p) {
   if (state.geo && (p.geo || "moscow") !== state.geo) return false;
+  if (state.city && p.fields.city !== state.city) return false;
   if (state.developers.size && !state.developers.has(developerOf(p))) return false;
   if (state.objects.size && !state.objects.has(p.id)) return false;
   if (!p.types.some((t) => state.types.has(t))) return false;
@@ -259,31 +261,42 @@ function fitToVisible() {
 function buildGeoFilter(root) {
   const button = el("button", { type: "button", textContent: "География" });
   const menu = el("div", { className: "menu", hidden: true });
-  const options = [["", "Вся карта"], ...Object.entries(GEOS).map(([value, geo]) =>
-    [value, `${geo.label}${geo.count ? ` (${geo.count})` : ""}`])];
-  const inputs = new Map();
-  const refresh = () => {
-    button.textContent = state.geo ? GEOS[state.geo].label : "География";
-    button.classList.toggle("active", Boolean(state.geo));
-    inputs.forEach((input, value) => { input.checked = value === (state.geo || ""); });
-  };
-  options.forEach(([value, label]) => {
-    const input = el("input", { type: "radio", name: "geo-filter", value });
-    input.addEventListener("change", async () => {
-      state.geo = value || null;
-      if (state.geo) await ensureGeoLoaded(state.geo);
-      refresh();
-      render();
-      if (state.geo) {
-        const geo = GEOS[state.geo];
-        map.easeTo({ center: geo.center, zoom: geo.zoom, duration: 700 });
-      }
+  const choose = async (geoValue, city) => {
+    state.geo = geoValue || null;
+    state.city = city?.value || null;
+    if (state.geo) await ensureGeoLoaded(state.geo);
+    render();
+    const target = city || (state.geo ? GEOS[state.geo] : null);
+    if (target) map.easeTo({ center: target.center, zoom: target.zoom, duration: 700 });
+    rebuild();
+    if (city || !state.geo) {
       menu.hidden = true;
       button.setAttribute("aria-expanded", "false");
-    });
-    inputs.set(value, input);
-    menu.append(el("label", {}, input, label));
-  });
+    }
+  };
+  const option = (value, label, checked, action) => {
+    const input = el("input", { type: "radio", name: "geo-filter", value, checked });
+    input.addEventListener("change", action);
+    return el("label", {}, input, label);
+  };
+  const rebuild = () => {
+    button.textContent = state.city || (state.geo ? GEOS[state.geo].label : "География");
+    button.classList.toggle("active", Boolean(state.geo));
+    const rows = [option("", "Вся карта", !state.geo, () => choose(null, null))];
+    Object.entries(GEOS).forEach(([value, geo]) => rows.push(option(
+      value, `${geo.label}${geo.count ? ` (${geo.count})` : ""}`,
+      state.geo === value && !state.city, () => choose(value, null),
+    )));
+    const cities = state.geo ? (GEOS[state.geo].cities || []) : [];
+    if (cities.length) {
+      rows.push(el("div", { className: "menu-section", textContent: "Населённые пункты региона" }));
+      cities.forEach((city) => rows.push(option(
+        `${state.geo}:${city.value}`, `${city.label} (${city.count})`, state.city === city.value,
+        () => choose(state.geo, city),
+      )));
+    }
+    menu.replaceChildren(...rows);
+  };
   button.setAttribute("aria-expanded", "false");
   button.addEventListener("click", () => {
     menu.hidden = !menu.hidden;
@@ -296,7 +309,7 @@ function buildGeoFilter(root) {
     }
   });
   root.append(button, menu);
-  refresh();
+  rebuild();
 }
 
 function buildFilters() {

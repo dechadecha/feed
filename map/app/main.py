@@ -53,7 +53,7 @@ async def require_password(request: Request, call_next):
         # Один раз очищаем ранее накопленный кэш карты у каждого браузера.
         # Месяц меняет версию автоматически, а MAP_CACHE_EPOCH позволяет сделать
         # внеплановый сброс по команде без изменения логики приложения.
-        cache_version = f"{date.today():%Y-%m}:{os.getenv('MAP_CACHE_EPOCH', '1')}"
+        cache_version = f"{date.today():%Y-%m}:{os.getenv('MAP_CACHE_EPOCH', '2')}"
         if request.url.path in {BASE, f"{BASE}/"} and request.cookies.get("map_cache_version") != cache_version:
             response.headers["Clear-Site-Data"] = '"cache"'
             response.set_cookie("map_cache_version", cache_version, path=f"{BASE}/",
@@ -101,7 +101,20 @@ def meta():
                                    GROUP BY geo ORDER BY count(*) DESC"""):
             code = int(row["geo"][1:]) if row["geo"].startswith("r") and row["geo"][1:].isdigit() else None
             geos.append({"value": row["geo"], "label": REGION_NAMES.get(code, row["geo"]),
-                         "count": row["count"], "center": [row["lon"], row["lat"]], "zoom": 7})
+                         "count": row["count"], "center": [row["lon"], row["lat"]], "zoom": 7,
+                         "cities": []})
+        geos_by_value = {geo["value"]: geo for geo in geos}
+        for row in conn.execute("""SELECT geo, json_extract(fields, '$.city') city, count(*) count,
+                                          avg(lat) lat, avg(lon) lon
+                                   FROM plots
+                                   WHERE hidden = 0 AND lat IS NOT NULL
+                                     AND json_extract(fields, '$.city') IS NOT NULL
+                                   GROUP BY geo, city ORDER BY city"""):
+            if row["geo"] in geos_by_value:
+                geos_by_value[row["geo"]]["cities"].append({
+                    "value": row["city"], "label": row["city"], "count": row["count"],
+                    "center": [row["lon"], row["lat"]], "zoom": 11,
+                })
         total = conn.execute("SELECT count(*) FROM plots WHERE hidden = 0").fetchone()[0]
         return {"map_style": config.MAP_STYLE_URL, "map_style_dark": config.MAP_STYLE_DARK_URL,
                 "channel": config.TG_CHANNEL,
