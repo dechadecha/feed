@@ -24,7 +24,7 @@ def run(limit=100):
             try:
                 page = client.get(site)
                 page.raise_for_status()
-                match = re.search(r'<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)', page.text, re.I)
+                match = re.search(r"<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)", page.text, re.I)
                 response = client.get(urljoin(str(page.url), match.group(1) if match else "/favicon.ico"))
                 response.raise_for_status()
                 if not response.content or len(response.content) > 2_000_000:
