@@ -212,7 +212,6 @@ def locate(conn, client: httpx.Client, item: dict) -> None:
             results = _query(conn, client, query)
         except httpx.HTTPError as error:       # геокодер не ответил: объект подождёт следующего запуска
             log.warning("геокодер: %s: %s", query, error)
-            time.sleep(30)
             return
         for result in results:
             lat, lon = float(result["lat"]), float(result["lon"])
