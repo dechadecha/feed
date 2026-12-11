@@ -76,7 +76,7 @@ def candidates(conn) -> list[dict]:
     for row in conn.execute("""SELECT * FROM plots WHERE hidden=0 AND geo='r77'
                                AND lat IS NOT NULL AND lon IS NOT NULL"""):
         raw = (row["developer"] or "").partition(" / ")[0].strip()
-        if not raw or resolve(raw)[1]:
+        if not raw or raw.casefold() in {"неизвестно", "нет данных", "домрф", "дом.рф"} or resolve(raw)[1]:
             continue
         key = _brand_key(raw)
         entry = grouped.setdefault(key, {"brand": raw, "count": 0, "object_name": row["object_name"] or row["zu_name"],
@@ -109,7 +109,8 @@ def run(limit: int, delay: float, cookies: str | None) -> dict:
     conn = db.connect()
     todo = [row for row in candidates(conn) if _brand_key(row["brand"]) not in known][:limit]
     conn.close()
-    stats = {"candidates": len(todo), "saved": 0, "not_found": 0, "errors": 0}
+    stats = {"candidates": len(todo), "saved": 0, "not_found": 0, "errors": 0, "blocked": False}
+    consecutive_forbidden = 0
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"}
     with httpx.Client(headers=headers, cookies=load_cookies(cookies), follow_redirects=True, timeout=45) as client:
         for number, project in enumerate(todo, 1):
@@ -117,7 +118,18 @@ def run(limit: int, delay: float, cookies: str | None) -> dict:
             url = f"https://yandex.ru/maps/213/moscow/search/{quote(query, safe='')}/?ll={project['lon']}%2C{project['lat']}&z=15"
             try:
                 response = client.get(url)
+                if response.status_code == 403:
+                    consecutive_forbidden += 1
+                    stats["errors"] += 1
+                    log.warning("%d/%d Яндекс отказал: %s", number, len(todo), project["brand"])
+                    if consecutive_forbidden >= 3:
+                        stats["blocked"] = True
+                        log.warning("три отказа подряд — проход остановлен")
+                        break
+                    time.sleep(delay)
+                    continue
                 response.raise_for_status()
+                consecutive_forbidden = 0
                 item = choose(state_items(response.text), project)
                 if not item:
                     stats["not_found"] += 1

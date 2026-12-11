@@ -18,7 +18,7 @@ REGISTRY = [
     ("ЛСР", None, r"\bлср\b"),
     ("Esve Group", "esve.png", r"esve|эсвэ"),
     ("Tekta Group", "tekta.png", r"tekta|текта"),
-    ("Vesper", None, r"vesper|веспер"),
+    ("Vesper", "vesper.png", r"vesper|веспер"),
     ("Основа", "osnova.png", r"основа"),
     ("Гута", None, r"гута"),
     ("Пионер", "pioneer.png", r"пионер|pioneer"),
@@ -36,6 +36,12 @@ REGISTRY = [
     ("Главстрой", "glavstroy.png", r"главстрой"),
     ("Stenoy", "stenoy.png", r"stenoy"),
     ("Sezar Group", "sezar.png", r"sezar"),
+    ("FORMA", "forma.ico", r"^forma$|^форма$"),
+    ("СберСити", "sbercity.png", r"сберсити|sbercity|sber city"),
+    ("КРОСТ", "krost.png", r"\bкрост\b|\bkrost\b"),
+    ("КОРТРОС", "kortros.ico", r"кортрос|kortros"),
+    ("3S Group", "3s.png", r"^3s\b"),
+    ("Dominanta", "dominanta.jpg", r"dominanta|доминанта"),
 ]
 _COMPILED = [(name, logo, re.compile(pattern, re.I)) for name, logo, pattern in REGISTRY]
 _POI_MANIFEST = Path(__file__).parent / "static" / "logos" / "poi" / "manifest.json"
