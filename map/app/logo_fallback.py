@@ -9,7 +9,7 @@ from .developers import _brand_key
 OUT = Path(__file__).parent / "static" / "logos" / "developers"
 LLM_BUDGET_USD = float(os.getenv("LOGO_LLM_BUDGET_USD", "15"))
 
-def run(limit=100):
+def run(limit=1000):
     OUT.mkdir(parents=True, exist_ok=True)
     conn = db.connect()
     rows = conn.execute("SELECT developer, fields FROM plots WHERE hidden=0 AND developer IS NOT NULL").fetchall()
