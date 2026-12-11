@@ -280,7 +280,8 @@ def main() -> None:
             return
         conn = db.connect()
         for n, item in enumerate(live, 1):     # сданные не добавляются, координаты им не нужны
-            locate(conn, geocoder, item)
+            if item["lat"] is None:
+                locate(conn, geocoder, item)
             if n % 200 == 0:
                 log.info("координаты: %s из %s", n, len(live))
         result = run(conn, items)
