@@ -585,11 +585,55 @@ function renderCard(p) {
       p.fields.site_url
         ? el("a", { className: "btn", href: p.fields.site_url, target: "_blank", rel: "noopener", textContent: "Сайт ЖК" })
         : null),
+    settlementListings(p.fields.settlement_listings),
     el("h3", { textContent: `Хронология (${p.events.length})` }),
     events,
   );
   panel.hidden = false;
   panel.scrollTop = 0;
+}
+
+function settlementListings(listings) {
+  if (!Array.isArray(listings)) return null;
+  const entries = new Map();
+  for (const listing of listings) {
+    const match = /^https:\/\/(?:[a-z0-9-]+\.)?cian\.ru\/sale\/[a-z_]+\/(\d+)\/?$/.exec(listing?.url);
+    if (match && listing.title) entries.set(match[1], listing);
+  }
+  const section = el("details", {}, el("summary", {
+    textContent: `Объявления в посёлке (${entries.size})`,
+  }));
+  section.addEventListener("toggle", () => {
+    if (!section.open || section.children.length > 1 || !entries.size) return;
+    const items = el("ul", { className: "settlement-listings" });
+    for (const listing of entries.values()) {
+      const link = el("a", {
+        href: listing.url, target: "_blank", rel: "noopener", textContent: listing.title,
+      });
+      const item = el("li", {});
+      if (/^[a-f0-9]{64}\.(?:jpg|png|webp)$/.test(listing.photo)) {
+        const src = `static/listing-photos/${listing.photo}`;
+        const button = el("button", { type: "button", className: "btn" },
+          el("img", { src, alt: `Увеличить фото: ${listing.title}`, loading: "lazy", width: 120 }));
+        button.addEventListener("click", () => {
+          const close = el("button", { type: "button", className: "btn", textContent: "Закрыть фото" });
+          const photo = el("img", { src, alt: listing.title });
+          photo.style.maxWidth = "85vw";
+          photo.style.maxHeight = "75vh";
+          const dialog = el("dialog", {}, el("div", {}, close), photo);
+          close.addEventListener("click", () => dialog.close());
+          dialog.addEventListener("close", () => dialog.remove(), { once: true });
+          document.body.append(dialog);
+          dialog.showModal();
+        });
+        item.append(button, el("br", {}));
+      }
+      item.append(link);
+      items.append(item);
+    }
+    section.append(items);
+  });
+  return section;
 }
 
 function closeButton() {
