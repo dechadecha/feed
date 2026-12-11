@@ -88,8 +88,9 @@ MAP_DATA_DIR='/opt/feed-platform/map/data' \
 bash map/deploy/install_seed.sh
 ```
 
-Актуальный полный пакет от 11 декабря 2026 года: [map-seed-2026-12-11](https://github.com/dechadecha/feed/releases/tag/map-seed-2026-12-11).
-SHA-256 архива: `f00d4cb26c80c371da8db5be39882d430e252f1b9bbcba98ee0418e673e23b0f`.
+Актуальный полный пакет от 11 декабря 2026 года со всеми 89 регионами:
+[map-seed-2026-12-11-all-russia](https://github.com/dechadecha/feed/releases/tag/map-seed-2026-12-11-all-russia).
+SHA-256 архива: `c54614401de58ce84a011be3abf6d5ac734a76855408ef3f5024d7f01a77ab23`.
 
 После установки выставь владельца каталога под пользователя systemd-службы карты. Для подготовки нового
 пакета используется `map/deploy/build_seed.py`; он очищает заметки и прерывает сборку при признаках секретов или IP.
