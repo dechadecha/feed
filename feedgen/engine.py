@@ -718,7 +718,7 @@ def load_graphql(source, first=None):
         raise FeedError(f'Не удалось прочитать полный GraphQL-каталог: {exc}') from exc
 
 
-def _post_paging(body, received):
+def _post_paging(body, received, allow_short_page=False):
     """Сдвигаем стандартное поле offset/page внутри тела запроса на следующую страницу."""
     size = None
     def find_size(value, depth=0):
@@ -753,7 +753,11 @@ def _post_paging(body, received):
         return False
     changed = advance(body, r'(?:^|\[)(?:offset|skip|from)\]?$', received)
     if not changed:
-        changed = advance(body, r'(?:^|\[)(?:page|pageNumber|currentPage)\]?$', 1)
+        pattern = r'(?:^|\[)(?:page|pageNumber|currentPage)\]?'
+        if allow_short_page:
+            # Некоторые старые AJAX-каталоги передают номер страницы одним полем p.
+            pattern = r'(?:^|\[)(?:page|pageNumber|currentPage|p)\]?'
+        changed = advance(body, pattern, 1)
     return changed, size
 
 
@@ -799,6 +803,12 @@ def load_post_api(source, first=None):
             signatures.add(signature)
             records.extend(part)
             total, _ = graphql_meta(payload)
+            # Классические HTML-AJAX каталоги часто возвращают count строкой.
+            if total is None and isinstance(payload, dict):
+                try:
+                    total = int(payload.get('count'))
+                except (TypeError, ValueError):
+                    total = None
             if expected is not None and total is not None and total != expected:
                 raise catalogs.CatalogError('Количество объектов POST API изменилось во время загрузки')
             expected = total if total is not None else expected
@@ -984,7 +994,8 @@ def load_html_api(source, first=None):
                     raise catalogs.CatalogError(f'HTML API вернул {len(records)} объектов при заявленных {expected}')
                 source['pagination_confirmed'] = True
                 return records
-            changed, size = _post_paging(body, len(part)) if body is not None else (False, None)
+            changed, size = (_post_paging(body, len(part), allow_short_page=True)
+                            if body is not None else (False, None))
             if changed and part and (expected is not None or size is None or len(part) >= size):
                 advanced_once = True
                 time.sleep(PAUSE)
