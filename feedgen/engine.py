@@ -1010,6 +1010,38 @@ def load_html_api(source, first=None):
         raise FeedError(f'Не удалось прочитать HTML-каталог API: {exc}') from exc
 
 
+def legacy_html_ajax_source(page_url, html, documents):
+    """Находит старый AJAX-каталог, который возвращает HTML внутри JSON.
+
+    Такие сайты часто используют один общий ajax.php и передают номер блока
+    ``pg`` и номер страницы коротким параметром ``p``. Маршрут и идентификатор
+    блока берём только из реально загруженного кода страницы или её скриптов.
+    """
+    evidence = '\n'.join(documents)
+    endpoint = next((m.group(1) for m in re.finditer(
+        r'''["'`]((?:https?://[^"'`]+)?/[^"'`\s]+ajax\.php)''', evidence, re.I)), None)
+    page_id = re.search(r'''<input[^>]+name=["']pageid["'][^>]+value=["'](\d+)["']''', html, re.I)
+    if not endpoint or not page_id:
+        return None
+    url = urllib.parse.urljoin(page_url, endpoint)
+    source = {'kind': 'html_api', 'url': url, 'html_path': 'data',
+              'page_url': page_url, 'encoding': 'form',
+              'body': {'pg': int(page_id.group(1)), 'p': 1},
+              'origin': urllib.parse.urlunsplit((*urllib.parse.urlsplit(page_url)[:2], '', '', ''))}
+    try:
+        encoded, content_type = encode_post_body(source['body'], 'form')
+        raw, response_type, _ = fetch(url, body=encoded,
+                                      accept='application/json,text/html,*/*',
+                                      headers={'Content-Type': content_type, 'Origin': source['origin']})
+        payload = json.loads(text_of(raw)) if 'json' in response_type.lower() else {'__html__': text_of(raw)}
+        part = html_records_in(payload)[1]
+        if not part:
+            return None
+        return source, payload
+    except (OSError, ValueError, FeedError, KeyError, TypeError):
+        return None
+
+
 def websocket_records_in(payload):
     """Ищем даже список из одной записи: поток часто присылает по одному лоту."""
     best = (None, [])
@@ -1481,6 +1513,13 @@ def discover(page_url):
             log(f'API {urllib.parse.urlsplit(url).path}: {len(records)} записей')
             return source, records, html
     documents = catalog_documents(final, html)
+    legacy = legacy_html_ajax_source(final, html, documents)
+    if legacy:
+        legacy_source, first_payload = legacy
+        records = load_html_api(legacy_source, first_payload)
+        if records:
+            log(f'HTML-AJAX каталог {urllib.parse.urlsplit(legacy_source["url"]).path}: {len(records)} записей')
+            return legacy_source, records, html
     macro = discover_macro(page_url, documents)
     if macro:
         return macro
