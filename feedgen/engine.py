@@ -988,6 +988,11 @@ def load_html_api(source, first=None):
             signatures.add(signature)
             records.extend(part)
             total, _ = graphql_meta(payload)
+            if total is None and isinstance(payload, dict):
+                try:
+                    total = int(payload.get('count'))
+                except (TypeError, ValueError):
+                    total = None
             expected = total if total is not None else expected
             if len(records) > MAX_LOTS or expected is not None and expected > MAX_LOTS:
                 raise catalogs.CatalogError(f'Каталог превышает лимит {MAX_LOTS} лотов')
