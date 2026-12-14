@@ -1040,7 +1040,12 @@ def legacy_html_ajax_source(page_url, html, documents):
         raw, response_type, _ = fetch(url, body=encoded,
                                       accept='application/json,text/html,*/*',
                                       headers={'Content-Type': content_type, 'Origin': source['origin']})
-        payload = json.loads(text_of(raw)) if 'json' in response_type.lower() else {'__html__': text_of(raw)}
+        raw_text = text_of(raw)
+        try:
+            # Этот endpoint иногда отдаёт JSON с Content-Type text/html.
+            payload = json.loads(raw_text)
+        except (TypeError, ValueError):
+            payload = {'__html__': raw_text}
         part = html_records_in(payload)[1]
         if not part:
             return None
