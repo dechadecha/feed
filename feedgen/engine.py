@@ -1025,7 +1025,9 @@ def legacy_html_ajax_source(page_url, html, documents):
     # безопасный стандартный маршрут, поэтому bundle не требуется скачивать.
     if not endpoint and 'data-sort-ajax' in html:
         endpoint = '/project/phpfiles/web/ajax.php'
-    page_id = re.search(r'''<input[^>]+name=["']pageid["'][^>]+value=["'](\d+)["']''', html, re.I)
+    page_id = re.search(r'''<input[^>]*name=["']pageid["'][^>]*value=["'](\d+)["']''', html, re.I)
+    if not page_id:
+        page_id = re.search(r'''name=["']pageid["'][^>]*value=["'](\d+)["']''', html, re.I)
     if not endpoint or not page_id:
         return None
     url = urllib.parse.urljoin(page_url, endpoint)
