@@ -105,6 +105,21 @@ def _record(node):
             record.setdefault('plan', src)
         queue.extend(item.children[:100])
     record.setdefault('text', ' '.join(_text(node))[:5_000])
+    # Часть PHP-каталогов использует нейтральные классы вроде
+    # ``card-footer-accent``. В этом случае смысл поля виден только по единице
+    # измерения в тексте карточки.
+    text = record['text']
+    if 'area_value' not in record:
+        match = re.search(r'(\d+(?:[.,]\d+)?)\s*(?:м²|м2|кв\.\s*м)', text, re.I)
+        if match:
+            record['area_value'] = float(match.group(1).replace(',', '.'))
+    if 'price_value' not in record:
+        values = [v.replace(' ', '').replace('\xa0', '').replace(',', '.')
+                  for v in re.findall(r'\d[\d\s\xa0]*(?:[.,]\d+)?', text)]
+        prices = [float(v) for v in values if re.fullmatch(r'\d+(?:\.\d+)?', v)
+                  and 500_000 <= float(v) <= 5_000_000_000]
+        if prices:
+            record['price_value'] = prices[-1]
     return record
 
 
