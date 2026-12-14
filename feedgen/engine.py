@@ -974,10 +974,12 @@ def load_html_api(source, first=None):
                     if source.get('origin'): headers['Origin'] = source['origin']
                 raw, content_type, _ = fetch(source['url'], body=encoded,
                                              accept='application/json,text/html,*/*', headers=headers)
-                if 'json' in content_type.lower():
-                    payload = json.loads(text_of(raw))
-                else:
-                    payload = {'__html__': text_of(raw)}
+                raw_text = text_of(raw)
+                try:
+                    # Legacy AJAX endpoints may label a JSON envelope as text/html.
+                    payload = json.loads(raw_text)
+                except (TypeError, ValueError):
+                    payload = {'__html__': raw_text}
             part = _html_from_payload(payload, source['html_path'])
             # Хеш страницы помогает заметить сервер, который игнорирует page и всегда отдаёт начало.
             signature = hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()
