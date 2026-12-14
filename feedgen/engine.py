@@ -753,11 +753,11 @@ def _post_paging(body, received, allow_short_page=False):
         return False
     changed = advance(body, r'(?:^|\[)(?:offset|skip|from)\]?$', received)
     if not changed:
-        pattern = r'(?:^|\[)(?:page|pageNumber|currentPage)\]?'
-        if allow_short_page:
+        # Учитываем границы имени: короткое поле p не должно совпадать с pg.
+        changed = advance(body, r'(?:^|\[)(?:page|pageNumber|currentPage)(?:\]|$)', 1)
+        if not changed and allow_short_page:
             # Некоторые старые AJAX-каталоги передают номер страницы одним полем p.
-            pattern = r'(?:^|\[)(?:page|pageNumber|currentPage|p)\]?'
-        changed = advance(body, pattern, 1)
+            changed = advance(body, r'(?:^|\[)p(?:\]|$)', 1)
     return changed, size
 
 
