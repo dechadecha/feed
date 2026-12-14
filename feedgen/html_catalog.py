@@ -8,7 +8,7 @@ import re
 from html.parser import HTMLParser
 
 
-CARD = re.compile(r'(?:^|[-_\s])(flat|apartment|offer|lot|unit|property|estate|room|catalog[-_]?item|card)(?:$|[-_\s])', re.I)
+CARD = re.compile(r'(?:^|[-_\s])(flat|apartment|offer|lot|unit|property|estate|room|catalog[-_]?item|cards?|card-item)(?:$|[-_\s])', re.I)
 USEFUL = re.compile(r'price|cost|area|square|room|floor|number|title|name|status|image|plan', re.I)
 
 
@@ -128,7 +128,13 @@ def records(html, minimum=2):
     while queue:
         node = queue.pop(0)
         marker = ' '.join((node.attrs.get('class', ''), node.attrs.get('id', '')))
-        if CARD.search(marker):
+        marker_tokens = set(re.split(r'\s+', marker))
+        # Не считаем вложенные card-header/card-row элементы отдельными
+        # карточками. Для них нужен самостоятельный токен card или явный
+        # суффикс item/offer/flat.
+        card_marker = ('card' in marker_tokens or 'card-item' in marker_tokens
+                       or any(token in marker_tokens for token in ('flat', 'apartment', 'offer', 'lot', 'unit', 'property', 'estate')))
+        if card_marker and CARD.search(marker):
             signature = (node.tag, tuple(sorted(token for token in re.split(r'\s+', marker)
                                                 if token and CARD.search(token))))
             groups.setdefault(signature, []).append(_record(node))
