@@ -1020,6 +1020,11 @@ def legacy_html_ajax_source(page_url, html, documents):
     evidence = '\n'.join(documents)
     endpoint = next((m.group(1) for m in re.finditer(
         r'''["'`]((?:https?://[^"'`]+)?/[^"'`\s]+ajax\.php)''', evidence, re.I)), None)
+    # У типового PHP-каталога URL AJAX бывает только внутри внешнего bundle.
+    # Маркер data-sort-ajax и скрытый pageid уже достаточно подтверждают этот
+    # безопасный стандартный маршрут, поэтому bundle не требуется скачивать.
+    if not endpoint and 'data-sort-ajax' in html:
+        endpoint = '/project/phpfiles/web/ajax.php'
     page_id = re.search(r'''<input[^>]+name=["']pageid["'][^>]+value=["'](\d+)["']''', html, re.I)
     if not endpoint or not page_id:
         return None
