@@ -108,7 +108,8 @@ def _record(node):
         if bg and len(bg.group(1)) <= 2_000:
             image = bg.group(1).strip()
             if image.startswith('!'):
-                image = '/' + image[1:].lstrip('/')
+                # У Rodina «!» входит в настоящий публичный путь /!upload/.
+                image = '/' + image.lstrip('/')
             record.setdefault('plan', image)
         queue.extend(item.children[:100])
     record.setdefault('text', ' '.join(_text(node))[:5_000])
