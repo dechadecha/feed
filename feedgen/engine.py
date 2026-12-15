@@ -2245,6 +2245,24 @@ def plan_jpeg(raw):
     bg = Image.new('RGBA', src.size, 'white')
     bg.alpha_composite(src)
     plan = bg.convert('RGB')
+    # У планировок часто большая белая рамка. Убираем её перед масштабированием,
+    # иначе полезная часть схемы получается крошечной в карточке Директа.
+    px = plan.load()
+    points = []
+    for y in range(0, plan.height, max(1, plan.height // 500)):
+        for x in range(0, plan.width, max(1, plan.width // 500)):
+            r, g, b = px[x, y]
+            if min(r, g, b) < 245 or max(r, g, b) - min(r, g, b) > 10:
+                points.append((x, y))
+    if points:
+        xs, ys = zip(*points)
+        pad = max(8, round(min(plan.width, plan.height) * 0.02))
+        box = (max(0, min(xs) - pad), max(0, min(ys) - pad),
+               min(plan.width, max(xs) + pad + 1), min(plan.height, max(ys) + pad + 1))
+        cropped = plan.crop(box)
+        # Не трогаем обычные фотографии и почти полноразмерные изображения.
+        if cropped.width * cropped.height < plan.width * plan.height * 0.92:
+            plan = cropped
     k = min(PLAN_W / plan.width, PLAN_H / plan.height)
     plan = plan.resize((max(1, round(plan.width * k)), max(1, round(plan.height * k))), Image.LANCZOS)
     canvas = Image.new('RGB', (CANVAS, CANVAS), 'white')
