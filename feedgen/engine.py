@@ -2374,8 +2374,9 @@ def offer_xml(lot, name, edges, pic):
     rows += ['<currencyId>RUR</currencyId>', f'<categoryId>{cat_id(lot)}</categoryId>']
     if pic:
         rows.append(f'<picture>{escape(pic)}</picture>')
+    room_key = 'studio' if lot.get('rooms') == 0 else str(lot.get('rooms')) if lot.get('rooms') is not None else 'other'
     rows += [f'<description>{escape(". ".join(desc))}.</description>',
-             '<collectionId>all</collectionId>']
+             f'<collectionId>rooms-{escape(room_key)}</collectionId>']
     rows += [f'<{k}>{escape(v)}</{k}>' for k, v in sorted(labels)]
     rows += [f'<param name={quoteattr(k)}>{escape(v)}</param>' for k, v in params]
     body = '\n        '.join(rows)
@@ -2393,6 +2394,21 @@ def feed_xml(spec, lots, pics):
     cover_xml = f'\n        <picture>{escape(cover)}</picture>' if cover else ''
     low = min(l['price'] for l in lots) / 1e6
     site = spec['page']
+    groups = {}
+    for lot in lots:
+        key = 'studio' if lot.get('rooms') == 0 else str(lot.get('rooms')) if lot.get('rooms') is not None else 'other'
+        groups.setdefault(key, []).append(lot)
+    collections = []
+    for key, group in sorted(groups.items(), key=lambda item: (item[0] == 'other', item[0])):
+        label = 'Студии' if key == 'studio' else f'{key}-комнатные' if key.isdigit() else 'Другие варианты'
+        group_cover = next((pics.get(l['id']) for l in group if pics.get(l['id'])), None)
+        group_picture = f'\n        <picture>{escape(group_cover)}</picture>' if group_cover else ''
+        collections.append(f'''      <collection id="rooms-{escape(key)}">
+        <url>{escape(site + '?rooms=' + key)}</url>{group_picture}
+        <name>{escape(label + ' в ЖК «' + name + '»')}</name>
+        <description>{escape(f'{len(group)} объектов.')}</description>
+      </collection>''')
+    collections_xml = '\n'.join(collections)
     return f'''<?xml version="1.0" encoding="UTF-8"?>
 <yml_catalog date="{now:%Y-%m-%d %H:%M}">
   <shop>
@@ -2410,11 +2426,7 @@ def feed_xml(spec, lots, pics):
 {offers}
     </offers>
     <collections>
-      <collection id="all">
-        <url>{escape(site)}</url>{cover_xml}
-        <name>{escape(f'{"Квартиры" if all((l.get("kind") or "flat") == "flat" for l in lots) else "Недвижимость"} в ЖК «{name}»')}</name>
-        <description>{escape(f'От {low:.1f} млн ₽.')}</description>
-      </collection>
+{collections_xml}
     </collections>
   </shop>
 </yml_catalog>

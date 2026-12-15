@@ -103,6 +103,13 @@ def _record(node):
             record.setdefault('url', href)
         if src and len(src) <= 2_000 and re.search(r'plan|layout|flat|apartment', key or '', re.I):
             record.setdefault('plan', src)
+        style = item.attrs.get('style', '')
+        bg = re.search(r'background-image\s*:\s*url\((?:["\']?)([^)"\']+)', style, re.I)
+        if bg and len(bg.group(1)) <= 2_000:
+            image = bg.group(1).strip()
+            if image.startswith('!'):
+                image = '/' + image[1:].lstrip('/')
+            record.setdefault('plan', image)
         queue.extend(item.children[:100])
     record.setdefault('text', ' '.join(_text(node))[:5_000])
     # Часть PHP-каталогов использует нейтральные классы вроде
